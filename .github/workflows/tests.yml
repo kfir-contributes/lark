@@ -15,6 +15,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          submodules: recursive
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
@@ -23,6 +24,7 @@ jobs:
           test "$(git rev-parse 528cb38769dc6283b5275d038e03b283250ac12a~2)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
           git diff --exit-code 528cb38769dc6283b5275d038e03b283250ac12a HEAD -- . ':!.github/check_repetitions.py' ':!.github/workflows/tests.yml'
           git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 528cb38769dc6283b5275d038e03b283250ac12a -- .github/workflows
+          test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
           mkdir "$RUNNER_TEMP/before"
           git archive 70bc2f773a047b2212e5af45771e9852b07e73f3 lark | tar -x -C "$RUNNER_TEMP/before"
       - name: Run the new tests against both libraries
