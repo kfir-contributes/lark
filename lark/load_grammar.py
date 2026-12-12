@@ -225,12 +225,13 @@ class FindRuleSize(Transformer):
 
 @inline_args
 class EBNF_to_BNF(Transformer_InPlace):
-    def __init__(self):
-        self.new_rules = []
-        self.rules_cache = {}
+    def __init__(self, for_earley: bool = False) -> None:
+        self.for_earley = for_earley
+        self.new_rules: List[Tuple[str, Tree, Optional[RuleOptions]]] = []
+        self.rules_cache: Dict[Union[Tree, Symbol, Tuple], NonTerminal] = {}
         self.prefix = 'anon'
         self.i = 0
-        self.rule_options = None
+        self.rule_options: Optional[RuleOptions] = None
 
     def _name_rule(self, inner: str):
         new_name = '__%s_%s_%d' % (self.prefix, inner, self.i)
@@ -244,32 +245,39 @@ class EBNF_to_BNF(Transformer_InPlace):
         return t
 
     def _add_recurse_rule(self, type_: str, expr: Tree):
-        empty = ST('expansion', [])
-        step = expr
-        has_empty = False
-        if isinstance(expr, Tree) and empty in expr.iter_subtrees():
-            # Simplify a copy so the original expression remains the cache key.
-            step = SimplifyRule_Visitor().visit(nr_deepcopy_tree(expr))
-            if empty in step.children:
-                has_empty = True
-                step.children = [alt for alt in step.children if alt != empty]
-
         try:
-            t = self.rules_cache[expr]
+            return self.rules_cache[expr]
         except KeyError:
             new_name = self._name_rule(type_)
             t = NonTerminal(new_name)
-            # Normally H: X | H X. For (X | empty)* and (X | empty)+, use
-            # H: empty | H X so there is one way to stop and no H: H rule.
-            base = empty if has_empty else ST('expansion', [expr])
-            tree = ST('expansions', [base])
-            if not has_empty or step.children:
-                tree.children.append(ST('expansion', [t, step]))
-            t = self._add_rule(expr, new_name, tree)
+            tree = ST('expansions', [
+                ST('expansion', [expr]),
+                ST('expansion', [t, expr])
+            ])
+            return self._add_rule(expr, new_name, tree)
 
-        if type_ == 'star' and not has_empty:
-            return ST('expansions', [t, empty])
-        return t
+    def _repetition(self, type_: str, expr: Tree):
+        empty = ST('expansion', [])
+        # Moving the empty choice changes LALR lookahead for shared prefixes.
+        if self.for_earley and isinstance(expr, Tree) and empty in expr.iter_subtrees():
+            # Keep the original cache key and leave [] placeholders alone.
+            step = SimplifyRule_Visitor().visit(nr_deepcopy_tree(expr))
+            if empty in step.children and not any(step.scan_values(lambda s: s is _EMPTY)):
+                if expr in self.rules_cache:
+                    return self.rules_cache[expr]
+
+                # Both (X | empty)+ and (X | empty)* are optional repetitions of X.
+                # Keep the empty alternative in its own rule so distinct aliases
+                # in the enclosing rule still produce distinct parses on empty input.
+                step.children = [alt for alt in step.children if alt != empty]
+                optional = ST('expansions', [empty])
+                if step.children:
+                    positive = self._add_recurse_rule(type_, step)
+                    optional.children.insert(0, ST('expansion', [positive]))
+                return self._add_rule(expr, self._name_rule(type_), optional)
+
+        positive = self._add_recurse_rule(type_, expr)
+        return ST('expansions', [positive, empty]) if type_ == 'star' else positive
 
     def _add_repeat_rule(self, a, b, target, atom):
         """Generate a rule that repeats target ``a`` times, and repeats atom ``b`` times.
@@ -364,9 +372,9 @@ class EBNF_to_BNF(Transformer_InPlace):
             empty = ST('expansion', [])
             return ST('expansions', [rule, empty])
         elif op.value == '+':
-            return self._add_recurse_rule('plus', rule)
+            return self._repetition('plus', rule)
         elif op.value == '*':
-            return self._add_recurse_rule('star', rule)
+            return self._repetition('star', rule)
         elif op.value == '~':
             if len(args) == 1:
                 mn = mx = int(args[0])
@@ -380,7 +388,7 @@ class EBNF_to_BNF(Transformer_InPlace):
         assert False, op
 
     def maybe(self, rule: Tree):
-        keep_all_tokens = self.rule_options and self.rule_options.keep_all_tokens
+        keep_all_tokens = self.rule_options is not None and self.rule_options.keep_all_tokens
         rule_size = FindRuleSize(keep_all_tokens).transform(rule)
         empty = ST('expansion', [_EMPTY] * rule_size)
         return ST('expansions', [rule, empty])
@@ -696,7 +704,7 @@ class Grammar(Serialize):
 
     __serialize_fields__ = 'term_defs', 'rule_defs', 'ignore'
 
-    def compile(self, start, terminals_to_keep) -> Tuple[List[TerminalDef], List[Rule], List[str]]:
+    def compile(self, start, terminals_to_keep, *, for_earley: bool = False) -> Tuple[List[TerminalDef], List[Rule], List[str]]:
         # We change the trees in-place (to support huge grammars)
         # So deepcopy allows calling compile more than once.
         term_defs = [(n, (nr_deepcopy_tree(t), p)) for n, (t, p) in self.term_defs]
@@ -734,8 +742,8 @@ class Grammar(Serialize):
         transformer *= ApplyTemplates(rule_defs)
 
         # 3. Convert EBNF to BNF (and apply step 1 & 2)
-        ebnf_to_bnf = EBNF_to_BNF()
-        rules = []
+        ebnf_to_bnf = EBNF_to_BNF(for_earley=for_earley)
+        rules: List[Tuple[str, Tree, Optional[RuleOptions]]] = []
         i = 0
         while i < len(rule_defs):  # We have to do it like this because rule_defs might grow due to templates
             name, params, rule_tree, options = rule_defs[i]
@@ -758,8 +766,7 @@ class Grammar(Serialize):
 
         simplify_rule = SimplifyRule_Visitor()
         compiled_rules: List[Rule] = []
-        for rule_content in rules:
-            name, tree, options = rule_content
+        for name, tree, rule_options in rules:
             simplify_rule.visit(tree)
             expansions = rule_tree_to_text.transform(tree)
 
@@ -767,13 +774,12 @@ class Grammar(Serialize):
                 if alias and name.startswith('_'):
                     raise GrammarError("Rule %s is marked for expansion (it starts with an underscore) and isn't allowed to have aliases (alias=%s)"% (name, alias))
 
+                exp_options = rule_options
                 empty_indices = tuple(x==_EMPTY for x in expansion)
                 if any(empty_indices):
-                    exp_options = copy(options) or RuleOptions()
+                    exp_options = copy(rule_options) or RuleOptions()
                     exp_options.empty_indices = empty_indices
                     expansion = [x for x in expansion if x!=_EMPTY]
-                else:
-                    exp_options = options
 
                 for sym in expansion:
                     assert isinstance(sym, Symbol)

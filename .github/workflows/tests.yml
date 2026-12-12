@@ -19,31 +19,44 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
-      - name: Confirm both source revisions and extract the original library
+      - name: Pin the original, first attempt and revised implementation
         run: |
-          test "$(git rev-parse 528cb38769dc6283b5275d038e03b283250ac12a~2)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
-          git diff --exit-code 528cb38769dc6283b5275d038e03b283250ac12a HEAD -- . ':!.github/check_repetitions.py' ':!.github/workflows/tests.yml'
-          git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 528cb38769dc6283b5275d038e03b283250ac12a -- .github/workflows
+          test "$(git rev-parse 14b126b71099959fdf9abbb1853bb470d97d5979~5)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
+          test "$(git rev-parse 14b126b71099959fdf9abbb1853bb470d97d5979~3)" = "528cb38769dc6283b5275d038e03b283250ac12a"
+          git diff --exit-code 14b126b71099959fdf9abbb1853bb470d97d5979 HEAD -- . ':!.github/check_repetitions.py' ':!.github/workflows/tests.yml'
+          git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 14b126b71099959fdf9abbb1853bb470d97d5979 -- .github/workflows
           test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
-          mkdir "$RUNNER_TEMP/before"
+          mkdir "$RUNNER_TEMP/before" "$RUNNER_TEMP/first"
           git archive 70bc2f773a047b2212e5af45771e9852b07e73f3 lark | tar -x -C "$RUNNER_TEMP/before"
-      - name: Run the new tests against both libraries
+          git archive 528cb38769dc6283b5275d038e03b283250ac12a lark | tar -x -C "$RUNNER_TEMP/first"
+      - name: Demonstrate the original bug and the two missed cases
         run: |
           python -m pip install -r test-requirements.txt
           cd "$RUNNER_TEMP"
-          if PYTHONPATH="$RUNNER_TEMP/before:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases > before.log 2>&1; then
-            echo "The parent unexpectedly passed the regressions"
-            exit 1
-          fi
-          grep -m 1 -A 8 '^FAIL:' before.log
-          grep '^Ran 12 tests' before.log
-          grep -Fx 'FAILED (failures=21)' before.log
-          cd "$GITHUB_WORKSPACE"
-          python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases
-      - name: Count all decompositions and compare source positions
+          for version in before first; do
+            if PYTHONPATH="$RUNNER_TEMP/$version:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases > "$version.log" 2>&1; then
+              echo "Unexpected pass on $version"
+              exit 1
+            fi
+            echo "Test results for $version"
+            grep '^Ran 16 tests' "$version.log"
+            grep '^FAILED' "$version.log"
+          done
+          grep -m 1 -A 8 '^FAIL: test_repeated_optional ' before.log
+          grep -Fx 'FAILED (failures=24)' before.log
+          grep -m 1 '^ERROR: test_repeated_optional_with_common_prefix ' first.log
+          grep -m 1 -A 8 '^FAIL: test_repeated_optional_named_empty ' first.log
+          grep -Fx 'FAILED (failures=3, errors=2)' first.log
+      - name: Confirm the revised version passes the same tests
+        run: python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases
+      - name: Count decompositions and check prefixes, suffixes, positions and reconstruction
         run: |
-          python -I .github/check_repetitions.py "$RUNNER_TEMP/before" --baseline
-          python -I .github/check_repetitions.py .
+          set -o pipefail
+          python -I .github/check_repetitions.py "$RUNNER_TEMP/before" --baseline | tee "$RUNNER_TEMP/base-check.log"
+          python -I .github/check_repetitions.py . | tee "$RUNNER_TEMP/revised-check.log"
+          grep '^LALR rules and outcomes: ' "$RUNNER_TEMP/base-check.log" > "$RUNNER_TEMP/base.digest"
+          grep '^LALR rules and outcomes: ' "$RUNNER_TEMP/revised-check.log" > "$RUNNER_TEMP/revised.digest"
+          diff -u "$RUNNER_TEMP/base.digest" "$RUNNER_TEMP/revised.digest"
       - name: Confirm the Nearley suite runs on Python 3.10
         run: python -m unittest -v tests.test_nearley.test_nearley
       - name: Run the complete project suite

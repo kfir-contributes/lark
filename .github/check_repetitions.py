@@ -142,6 +142,8 @@ def check_equal_trees(baseline):
 def signature(node):
     from lark import Token
 
+    if node is None:  # An omitted [] placeholder.
+        return None
     if isinstance(node, Token):
         return node.type, str(node), node.start_pos, node.end_pos
     fields = ("line", "column", "end_line", "end_column", "start_pos", "end_pos",
@@ -169,7 +171,11 @@ def check_positions():
     samples = ("", "a", "aa", "a a", " a  a ", "aaaa", "b", "ab", "ba", " a" * 16)
     checks = 0
     for (parser, lexer), atom, keep, wrap in product(parsers, atoms, (True, False), (True, False)):
-        prefix, suffix = ('"<"', '">"') if wrap else ("", "")
+        # The parent LALR grammar with a bare nullable repetition has a
+        # reduce/reduce conflict at EOF. Use a terminator in the unwrapped
+        # LALR cases so both versions compile and can be compared.
+        end_marker = "!" if parser == "lalr" and not wrap else ""
+        prefix, suffix = ('"<"', '">"') if wrap else ("", '"!"' if end_marker else "")
 
         def make(body):
             grammar = f"""
@@ -186,12 +192,127 @@ def check_positions():
             body = f"({argument}){op}"
             trial = make(body)
             for content in samples:
-                text = f"<{content}>" if wrap else content
+                text = f"<{content}>" if wrap else content + end_marker
                 left = recognize(reference, text)
                 right = recognize(trial, text)
                 assert left == right, (parser, lexer, body, keep, wrap, text, left, right)
                 checks += 1
     print(f"Tree, position and rejection comparisons passed: {checks}")
+
+
+def check_shared_prefixes():
+    """Check that a shared initial A does not force the parser to choose A C."""
+    from lark import Lark
+
+    samples = ["".join(letters) for size in range(5)
+               for letters in product("abc", repeat=size)]
+    parsers = [("earley", "basic"), ("earley", "dynamic"),
+               ("earley", "dynamic_complete"), ("lalr", "basic"), ("lalr", "contextual")]
+    accepted_words = {"a" * n + "b" for n in range(4)} | {"ac"}
+    checks = accepted = 0
+    for (algorithm, lexer), op, block in product(parsers, "*+", ("A?", "A |", "A~0..1")):
+        grammar = f"""
+            start: ({block}){op} B -> left
+                 | A C           -> right
+            A: "a"
+            B: "b"
+            C: "c"
+        """
+        parser = Lark(grammar, parser=algorithm, lexer=lexer, propagate_positions=True)
+        for text in samples:
+            valid = text in accepted_words
+            result = recognize(parser, text)
+            assert (result is not None) == valid, (algorithm, lexer, grammar, text)
+            if valid:
+                name, positions, children = result
+                assert name == ("right" if text == "ac" else "left")
+                assert positions[4:6] == (0, len(text))
+                expected = tuple((c.upper(), c, i, i + 1) for i, c in enumerate(text))
+                assert children == expected
+                accepted += 1
+            checks += 1
+    assert (checks, accepted) == (3630, 150)
+    print(f"Shared-prefix comparisons passed: {checks} ({accepted} accepted)")
+
+    # A different risk is consuming an A needed by a required suffix.
+    # Use star here. Some old LALR plus grammars already reject "ab".
+    checks = accepted = 0
+    for (algorithm, lexer), block in product(parsers, ("A?", "A |", "A~0..1")):
+        grammar = f'start: ({block})* A B\nA: "a"\nB: "b"'
+        parser = Lark(grammar, parser=algorithm, lexer=lexer, propagate_positions=True)
+        for text in samples:
+            valid = text in {"ab", "aab", "aaab"}
+            result = recognize(parser, text)
+            assert (result is not None) == valid, (algorithm, lexer, grammar, text)
+            if valid:
+                name, positions, children = result
+                assert name == "start" and positions[4:6] == (0, len(text))
+                assert "".join(token[1] for token in children) == text
+                accepted += 1
+            checks += 1
+    assert (checks, accepted) == (1815, 45)
+    print(f"Required-suffix comparisons passed: {checks} ({accepted} accepted)")
+
+
+def check_reconstruction():
+    from lark import Lark
+    from lark.reconstruct import Reconstructor
+
+    class Passthrough:
+        always_accept = ("END",)
+
+        def process(self, stream):
+            return stream
+
+    grammar = 'start: (A?)* B | A C\nA: "a"\nB: "b"\nC: "c"\nEND: "!"'
+    checks = 0
+    for algorithm, postlex in product(("earley", "lalr"), (None, Passthrough())):
+        parser = Lark(grammar, parser=algorithm, lexer="basic",
+                      postlex=postlex, maybe_placeholders=False)
+        builder = Reconstructor(parser)
+        for text in ("b", "ab", "aab", "ac"):
+            tree = parser.parse(text)
+            assert builder.reconstruct(tree, insert_spaces=False) == text
+            checks += 1
+    print(f"Reconstruction round trips passed: {checks}")
+
+
+def check_lalr_stability():
+    """Compare generated rules, errors, complete trees and positions across revisions."""
+    from hashlib import sha256
+    import json
+    from lark import GrammarError, Lark
+
+    blocks = ("A?", "item?", "A~0..1", "A |", "A? B?", "[A]", "A? B", "A | B",
+              "(A B)?", "B? | A")
+    contexts = ("{}", "{} B | A C", "{} A B", "B {} C", "[B] {} C", "({})? C")
+    inputs = ["".join(letters) for size in range(5)
+              for letters in product("abc", repeat=size)]
+    records = []
+    compiled = accepted = 0
+    for lexer, block, op, pattern, keep in product(
+            ("basic", "contextual"), blocks, "*+", contexts, (True, False)):
+        rule = pattern.format(f"({block}){op}")
+        grammar = f'start: {rule}\nitem: A\nA: "a"\nB: "b"\nC: "c"'
+        try:
+            parser = Lark(grammar, parser="lalr", lexer=lexer, keep_all_tokens=keep,
+                          propagate_positions=True)
+        except GrammarError:
+            records.append((lexer, rule, keep, "GrammarError"))
+            continue
+        compiled += 1
+        rules = [(str(r), r.order, r.alias, repr(r.options), r.options.empty_indices)
+                 for r in parser.rules]
+        results = [recognize(parser, word) for word in inputs]
+        accepted += sum(result is not None for result in results)
+        records.append((lexer, rule, keep, rules, results))
+
+    assert (len(records), compiled, compiled * len(inputs), accepted) == (480, 400, 48400, 2624)
+    print(f"LALR: {compiled}/{len(records)} configurations compiled, "
+          f"{compiled * len(inputs)} input outcomes, {accepted} accepted")
+    # Compare digests across the two fresh Python processes in the same run.
+    data = json.dumps((inputs, records), sort_keys=True).encode("utf-8")
+    print("LALR rules and outcomes:", sha256(data).hexdigest())
 
 
 def main():
@@ -209,8 +330,11 @@ def main():
     print("Checking", lark.__file__)
     check_counts(args.baseline)
     check_equal_trees(args.baseline)
+    check_lalr_stability()
     if not args.baseline:
         check_positions()
+        check_shared_prefixes()
+        check_reconstruction()
 
 
 if __name__ == "__main__":
