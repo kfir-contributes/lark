@@ -743,7 +743,7 @@ class Grammar(Serialize):
 
         # 3. Convert EBNF to BNF (and apply step 1 & 2)
         ebnf_to_bnf = EBNF_to_BNF(for_earley=for_earley)
-        rules = []
+        rules: List[Tuple[str, Tree, Optional[RuleOptions]]] = []
         i = 0
         while i < len(rule_defs):  # We have to do it like this because rule_defs might grow due to templates
             name, params, rule_tree, options = rule_defs[i]
@@ -766,8 +766,7 @@ class Grammar(Serialize):
 
         simplify_rule = SimplifyRule_Visitor()
         compiled_rules: List[Rule] = []
-        for rule_content in rules:
-            name, tree, options = rule_content
+        for name, tree, rule_options in rules:
             simplify_rule.visit(tree)
             expansions = rule_tree_to_text.transform(tree)
 
@@ -775,13 +774,12 @@ class Grammar(Serialize):
                 if alias and name.startswith('_'):
                     raise GrammarError("Rule %s is marked for expansion (it starts with an underscore) and isn't allowed to have aliases (alias=%s)"% (name, alias))
 
+                exp_options = rule_options
                 empty_indices = tuple(x==_EMPTY for x in expansion)
                 if any(empty_indices):
-                    exp_options = copy(options) or RuleOptions()
+                    exp_options = copy(rule_options) or RuleOptions()
                     exp_options.empty_indices = empty_indices
                     expansion = [x for x in expansion if x!=_EMPTY]
-                else:
-                    exp_options = options
 
                 for sym in expansion:
                     assert isinstance(sym, Symbol)
