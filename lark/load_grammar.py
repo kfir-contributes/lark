@@ -261,10 +261,11 @@ class EBNF_to_BNF(Transformer_InPlace):
             t = NonTerminal(new_name)
             # Normally H: X | H X. For (X | empty)* and (X | empty)+, use
             # H: empty | H X so there is one way to stop and no H: H rule.
-            expansions = [empty if has_empty else ST('expansion', [expr])]
+            base = empty if has_empty else ST('expansion', [expr])
+            tree = ST('expansions', [base])
             if not has_empty or step.children:
-                expansions.append(ST('expansion', [t, step]))
-            t = self._add_rule(expr, new_name, ST('expansions', expansions))
+                tree.children.append(ST('expansion', [t, step]))
+            t = self._add_rule(expr, new_name, tree)
 
         if type_ == 'star' and not has_empty:
             return ST('expansions', [t, empty])

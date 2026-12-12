@@ -107,6 +107,38 @@ def check_counts(baseline):
     assert bool(errors["nullable"]) == baseline
 
 
+def check_equal_trees(baseline):
+    """Compare three grammars with identical visible trees but different derivations."""
+    from lark import Lark
+    from lark.visitors import CollapseAmbiguities
+
+    print("Input, optionals, two rules, two rules plus an empty option")
+    for n in range(1, 9):
+        text = "abcdefgh"[:n]
+        terminals = "\n".join(f'{ch.upper()}: "{ch}"' for ch in text)
+        groups = " ".join(f"({name}?)*" for name in text.upper())
+        choices = " | ".join(text.upper())
+        rules = f"_left: {choices}\n_right: {choices}"
+        forms = [f"start: {groups}",
+                 f"start: (_left | _right)*\n{rules}",
+                 f"start: (_left | _right | )*\n{rules}"]
+        expected = [2**n, 2**n, 2**(n + 1)] if baseline else [1, 2**n, 2**n]
+        for lexer in ("basic", "dynamic", "dynamic_complete"):
+            counts = []
+            visible = set()
+            for form in forms:
+                parser = Lark(f"{form}\n{terminals}", parser="earley", lexer=lexer,
+                              ambiguity="explicit")
+                trees = CollapseAmbiguities().transform(parser.parse(text))
+                visible.update(trees)
+                counts.append(len(trees))
+            assert counts == expected, (text, lexer, counts)
+            assert len(visible) == 1
+            tree = visible.pop()
+            assert tree.data == "start" and "".join(tree.children) == text
+        print(text, *counts)
+
+
 def signature(node):
     from lark import Token
 
@@ -176,6 +208,7 @@ def main():
     assert Path(lark.__file__).resolve() == root / "lark" / "__init__.py"
     print("Checking", lark.__file__)
     check_counts(args.baseline)
+    check_equal_trees(args.baseline)
     if not args.baseline:
         check_positions()
 
