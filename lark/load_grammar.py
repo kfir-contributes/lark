@@ -244,9 +244,21 @@ class EBNF_to_BNF(Transformer_InPlace):
         self.rules_cache[key] = t
         return t
 
-    def _add_recurse_rule(self, type_: str, expr: Tree):
+    def _repetition_key(self, expr: Union[Tree, Symbol]) -> Union[Tree, Symbol, Tuple]:
+        # Earley can share the nonempty part of (A?)* with (A)+. Terminal
+        # equality ignores filter_out, so also compare which tokens are kept.
+        if self.for_earley:
+            if isinstance(expr, Tree):
+                terminals = expr.scan_values(lambda s: isinstance(s, Terminal))
+                return expr, tuple(t.filter_out for t in terminals)
+            if isinstance(expr, Terminal):
+                return expr, expr.filter_out
+        return expr
+
+    def _add_recurse_rule(self, type_: str, expr: Union[Tree, Symbol]):
+        key = self._repetition_key(expr)
         try:
-            return self.rules_cache[expr]
+            return self.rules_cache[key]
         except KeyError:
             new_name = self._name_rule(type_)
             t = NonTerminal(new_name)
@@ -254,17 +266,18 @@ class EBNF_to_BNF(Transformer_InPlace):
                 ST('expansion', [expr]),
                 ST('expansion', [t, expr])
             ])
-            return self._add_rule(expr, new_name, tree)
+            return self._add_rule(key, new_name, tree)
 
-    def _repetition(self, type_: str, expr: Tree):
+    def _repetition(self, type_: str, expr: Union[Tree, Symbol]):
         empty = ST('expansion', [])
         # Moving the empty choice changes LALR lookahead for shared prefixes.
         if self.for_earley and isinstance(expr, Tree) and empty in expr.iter_subtrees():
-            # Keep the original cache key and leave [] placeholders alone.
+            # Keep the original expression intact and leave [] placeholders alone.
             step = SimplifyRule_Visitor().visit(nr_deepcopy_tree(expr))
             if empty in step.children and not any(step.scan_values(lambda s: s is _EMPTY)):
-                if expr in self.rules_cache:
-                    return self.rules_cache[expr]
+                key = self._repetition_key(expr)
+                if key in self.rules_cache:
+                    return self.rules_cache[key]
 
                 # Both (X | empty)+ and (X | empty)* are optional repetitions of X.
                 # Keep the empty alternative in its own rule so distinct aliases
@@ -274,7 +287,7 @@ class EBNF_to_BNF(Transformer_InPlace):
                 if step.children:
                     positive = self._add_recurse_rule(type_, step)
                     optional.children.insert(0, ST('expansion', [positive]))
-                return self._add_rule(expr, self._name_rule(type_), optional)
+                return self._add_rule(key, self._name_rule(type_), optional)
 
         positive = self._add_recurse_rule(type_, expr)
         return ST('expansions', [positive, empty]) if type_ == 'star' else positive

@@ -540,6 +540,21 @@ def _make_full_earley_test(LEXER):
                         for text in ('', 'a', 'aa'):
                             self.assertEqual(parser.parse(text), Tree('start', [child] * len(text)))
 
+        def test_repetition_token_filtering(self):
+            # A named terminal and the corresponding literal have the same
+            # terminal name, but only the named one is normally kept.
+            for kept, hidden in [
+                ('!kept: ("a"?)*', 'hidden: ("a")+'),
+                ('kept: (A?)*', 'hidden: ("a"?)+'),
+                ('kept: A+', 'hidden: "a"+'),
+            ]:
+                for rules in [(kept, hidden), (hidden, kept)]:
+                    grammar = 'start: kept "-" hidden\nA: "a"\n' + '\n'.join(rules)
+                    with self.subTest(rules=rules):
+                        parser = Lark(grammar, parser='earley', lexer=LEXER)
+                        expected = Tree('start', [Tree('kept', ['a', 'a']), Tree('hidden', [])])
+                        self.assertEqual(parser.parse('aa-a'), expected)
+
         def test_repeated_empty_alternative(self):
             # Both inlined rules produce the same tree, but are distinct parses.
             grammar = 'start: (_a | _b | )*\n_a: /a/\n_b: /a/'
