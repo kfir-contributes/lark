@@ -315,10 +315,71 @@ def check_lalr_stability():
     print("LALR rules and outcomes:", sha256(data).hexdigest())
 
 
+def check_visibility(expected_errors):
+    """Token equality for matching can differ from token visibility in the parse tree."""
+    from lark import Lark, Tree
+
+    lexers = ("basic", "dynamic", "dynamic_complete")
+    forms = [
+        '("a"?)*', '("a"?)+', '("a" | )*', '("a")+', '"a"+',
+        '("a")*', '"a"*', '("a"~0..1)+', '("a" | "b")+',
+    ]
+    mismatches = []
+    total = 0
+    for lexer, named, reverse, a, b in product(lexers, (False, True), (False, True), forms, forms):
+        kept = "shown: " + a.replace('"a"', "A") if named else "!shown: " + a
+        hidden = "hidden: " + b
+        rules = [hidden, kept] if reverse else [kept, hidden]
+        grammar = 'start: shown "-" hidden\n' + "\n".join(rules)
+        if named:
+            grammar += '\nA: "a"'
+        parser = Lark(grammar, parser="earley", lexer=lexer, ambiguity="resolve")
+        for left, right in ((1, 1), (3, 2), (2, 3)):
+            text = "a" * left + "-" + "a" * right
+            got = parser.parse(text)
+            expected = Tree("start", [Tree("shown", ["a"] * left), Tree("hidden", [])])
+            if got != expected:
+                mismatches.append((grammar, lexer, text, got, expected))
+            total += 1
+    print(f"Single-token visibility: {total - len(mismatches)}/{total}")
+    assert (total, len(mismatches)) == (2916, expected_errors[0]), mismatches[:1]
+
+    # A named reference keeps its token, while a quoted literal drops it.
+    # Cover every pair of choices, including keeping only A vs only B.
+    def symbols(mask):
+        return " ".join(t if mask & (1 << i) else f'"{t.lower()}"' for i, t in enumerate("AB"))
+
+    def visible(mask):
+        return [t for i, t in enumerate("ab") if mask & (1 << i)]
+
+    mismatches = []
+    total = 0
+    for lexer, a, b, pattern in product(lexers, range(4), range(4), ("({})+", "(({})?)*", "({} | )*")):
+        grammar = (
+            'start: left "-" right\nA: "a"\nB: "b"\n'
+            f"left: (({symbols(a)})?)*\nright: {pattern.format(symbols(b))}"
+        )
+        parser = Lark(grammar, parser="earley", lexer=lexer, ambiguity="resolve")
+        for left, right in ((1, 1), (1, 2), (2, 1), (2, 3)):
+            text = "ab" * left + "-" + "ab" * right
+            got = parser.parse(text)
+            expected = Tree("start", [
+                Tree("left", visible(a) * left),
+                Tree("right", visible(b) * right),
+            ])
+            if got != expected:
+                mismatches.append((grammar, lexer, text, got, expected))
+            total += 1
+    print(f"Paired-token visibility: {total - len(mismatches)}/{total}")
+    assert (total, len(mismatches)) == (576, expected_errors[1]), mismatches[:1]
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("checkout", type=Path)
-    cli.add_argument("--baseline", action="store_true")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--baseline", action="store_true")
+    mode.add_argument("--before-filters", action="store_true")
     args = cli.parse_args()
     if not __debug__:
         cli.error("Run with Python assertions enabled")
@@ -328,6 +389,10 @@ def main():
 
     assert Path(lark.__file__).resolve() == root / "lark" / "__init__.py"
     print("Checking", lark.__file__)
+    if args.before_filters:
+        check_visibility((1476, 432))
+        return
+    check_visibility((540, 144) if args.baseline else (0, 0))
     check_counts(args.baseline)
     check_equal_trees(args.baseline)
     check_lalr_stability()

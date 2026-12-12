@@ -1,4 +1,4 @@
-name: Check repeated optionals
+name: Check repeated optionals and token visibility
 on:
   push:
     branches: [ci/check-repetition-parses]
@@ -19,16 +19,18 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
-      - name: Pin the original, first attempt and revised implementation
+      - name: Pin four versions including the token visibility counterexample
         run: |
-          test "$(git rev-parse 14b126b71099959fdf9abbb1853bb470d97d5979~5)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
-          test "$(git rev-parse 14b126b71099959fdf9abbb1853bb470d97d5979~3)" = "528cb38769dc6283b5275d038e03b283250ac12a"
-          git diff --exit-code 14b126b71099959fdf9abbb1853bb470d97d5979 HEAD -- . ':!.github/check_repetitions.py' ':!.github/workflows/tests.yml'
-          git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 14b126b71099959fdf9abbb1853bb470d97d5979 -- .github/workflows
+          test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~6)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
+          test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~4)" = "528cb38769dc6283b5275d038e03b283250ac12a"
+          test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507^)" = "14b126b71099959fdf9abbb1853bb470d97d5979"
+          git diff --exit-code f52c0fc43a1ff39622210acc8ecab521a435d507 HEAD -- . ':!.github/check_repetitions.py' ':!.github/workflows/tests.yml'
+          git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 f52c0fc43a1ff39622210acc8ecab521a435d507 -- .github/workflows
           test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
-          mkdir "$RUNNER_TEMP/before" "$RUNNER_TEMP/first"
+          mkdir "$RUNNER_TEMP/before" "$RUNNER_TEMP/first" "$RUNNER_TEMP/filters"
           git archive 70bc2f773a047b2212e5af45771e9852b07e73f3 lark | tar -x -C "$RUNNER_TEMP/before"
           git archive 528cb38769dc6283b5275d038e03b283250ac12a lark | tar -x -C "$RUNNER_TEMP/first"
+          git archive 14b126b71099959fdf9abbb1853bb470d97d5979 lark | tar -x -C "$RUNNER_TEMP/filters"
       - name: Demonstrate the original bug and the two missed cases
         run: |
           python -m pip install -r test-requirements.txt
@@ -47,9 +49,20 @@ jobs:
           grep -m 1 '^ERROR: test_repeated_optional_with_common_prefix ' first.log
           grep -m 1 -A 8 '^FAIL: test_repeated_optional_named_empty ' first.log
           grep -Fx 'FAILED (failures=3, errors=2)' first.log
-      - name: Confirm the revised version passes the same tests
-        run: python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases
-      - name: Count decompositions and check prefixes, suffixes, positions and reconstruction
+      - name: Show the 18 token policy regressions in the preceding revision
+        run: |
+          python -I .github/check_repetitions.py "$RUNNER_TEMP/filters" --before-filters
+          cd "$RUNNER_TEMP"
+          if PYTHONPATH="$RUNNER_TEMP/filters:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_repetition_token_filtering > filters.log 2>&1; then
+            echo "Unexpected pass on the earlier cache key"
+            exit 1
+          fi
+          grep -m 1 -A 8 '^FAIL: test_repetition_token_filtering ' filters.log
+          grep '^Ran 3 tests' filters.log
+          grep -Fx 'FAILED (failures=18)' filters.log
+      - name: Confirm all 19 selected tests pass
+        run: python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases -k test_repetition_token_filtering
+      - name: Check token visibility, counts, suffixes, positions and reconstruction
         run: |
           set -o pipefail
           python -I .github/check_repetitions.py "$RUNNER_TEMP/before" --baseline | tee "$RUNNER_TEMP/base-check.log"
