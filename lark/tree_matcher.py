@@ -100,7 +100,9 @@ class TreeMatcher:
             if not hasattr(parser, 'grammar'):
                 raise ConfigurationError('Source grammar not available from cached parser, use cache_grammar=True'
                                          if parser.options.cache else "Source grammar not available!")
-            self.tokens, rules, _extra = parser.grammar.compile(parser.options.start, set())
+            self.tokens, rules, _extra = parser.grammar.compile(
+                parser.options.start, set(), for_earley=parser.options.parser == 'earley'
+            )
         else:
             self.tokens = list(parser.terminals)
             rules = list(parser.rules)

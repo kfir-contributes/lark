@@ -67,6 +67,20 @@ class TestParsers(unittest.TestCase):
         l2 = g.parse('(a,b,c,*x)')
         assert l == l2, '%s != %s' % (l.pretty(), l2.pretty())
 
+    def test_repeated_optional_with_common_prefix(self):
+        # LALR must be able to shift the first A before deciding between the rules.
+        grammar = """
+            start: (A?)* B | A C
+            A: "a"
+            B: "b"
+            C: "c"
+        """
+        for parser in ('lalr', 'earley'):
+            p = Lark(grammar, parser=parser)
+            for text in ('b', 'ab', 'aab', 'ac'):
+                with self.subTest(parser=parser, text=text):
+                    self.assertEqual(p.parse(text), Tree('start', list(text)))
+
     def test_infinite_recurse(self):
         g = """start: a
                a: a | "a"
@@ -531,6 +545,14 @@ def _make_full_earley_test(LEXER):
             grammar = 'start: (_a | _b | )*\n_a: /a/\n_b: /a/'
             parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
             self.assertEqual(parser.parse('a'), Tree('_ambig', [Tree('start', ['a'])] * 2))
+
+        def test_repeated_optional_named_empty(self):
+            # Matching a named empty rule contributes a visible child. Skipping it does not.
+            grammar = 'start: (item?)*\nitem:'
+            parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+            result = parser.parse('')
+            self.assertEqual(result.data, '_ambig')
+            self.assertCountEqual(result.children, [Tree('start', []), Tree('start', [Tree('item', [])])])
 
         def test_repeated_empty_only(self):
             parser = Lark('start: ("a"~0)*', parser='earley', lexer=LEXER, ambiguity='explicit')
