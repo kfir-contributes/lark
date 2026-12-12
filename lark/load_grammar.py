@@ -225,13 +225,13 @@ class FindRuleSize(Transformer):
 
 @inline_args
 class EBNF_to_BNF(Transformer_InPlace):
-    def __init__(self, for_earley: bool = False):
+    def __init__(self, for_earley: bool = False) -> None:
         self.for_earley = for_earley
-        self.new_rules = []
-        self.rules_cache = {}
+        self.new_rules: List[Tuple[str, Tree, Optional[RuleOptions]]] = []
+        self.rules_cache: Dict[Union[Tree, Symbol, Tuple], NonTerminal] = {}
         self.prefix = 'anon'
         self.i = 0
-        self.rule_options = None
+        self.rule_options: Optional[RuleOptions] = None
 
     def _name_rule(self, inner: str):
         new_name = '__%s_%s_%d' % (self.prefix, inner, self.i)
@@ -388,7 +388,7 @@ class EBNF_to_BNF(Transformer_InPlace):
         assert False, op
 
     def maybe(self, rule: Tree):
-        keep_all_tokens = self.rule_options and self.rule_options.keep_all_tokens
+        keep_all_tokens = self.rule_options is not None and self.rule_options.keep_all_tokens
         rule_size = FindRuleSize(keep_all_tokens).transform(rule)
         empty = ST('expansion', [_EMPTY] * rule_size)
         return ST('expansions', [rule, empty])
