@@ -517,6 +517,38 @@ def _make_full_earley_test(LEXER):
             # i.e. terminals it imitate greedy search for terminals, but lazy search for rules
             # self.assertEqual(res.children, ['aaa'])
 
+        def test_repeated_optional(self):
+            for item, child in [('a', Tree('a', ['a'])), ('/a/', 'a')]:
+                for op in ('*', '+'):
+                    grammar = 'start: (%s?)%s\na: /a/' % (item, op)
+                    with self.subTest(grammar=grammar):
+                        parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+                        for text in ('', 'a', 'aa'):
+                            self.assertEqual(parser.parse(text), Tree('start', [child] * len(text)))
+
+        def test_repeated_empty_alternative(self):
+            # Both inlined rules produce the same tree, but are distinct parses.
+            grammar = 'start: (_a | _b | )*\n_a: /a/\n_b: /a/'
+            parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+            self.assertEqual(parser.parse('a'), Tree('_ambig', [Tree('start', ['a'])] * 2))
+
+        def test_repeated_empty_only(self):
+            parser = Lark('start: ("a"~0)*', parser='earley', lexer=LEXER, ambiguity='explicit')
+            self.assertEqual(parser.parse(''), Tree('start', []))
+
+        def test_repetition_keeps_distinct_aliases(self):
+            grammar = """
+                start: (A?)+ -> optional
+                     | (A)*  -> many
+                A: "a"
+            """
+            parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+            for text in ('', 'a'):
+                result = parser.parse(text)
+                self.assertEqual(result.data, '_ambig')
+                expected = [Tree(name, list(text)) for name in ('optional', 'many')]
+                self.assertCountEqual(result.children, expected)
+
         def test_earley_repeating_empty(self):
             # This was a sneaky bug!
 

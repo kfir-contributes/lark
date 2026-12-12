@@ -244,16 +244,31 @@ class EBNF_to_BNF(Transformer_InPlace):
         return t
 
     def _add_recurse_rule(self, type_: str, expr: Tree):
+        empty = ST('expansion', [])
+        step = expr
+        has_empty = False
+        if isinstance(expr, Tree) and empty in expr.iter_subtrees():
+            # Simplify a copy so the original expression remains the cache key.
+            step = SimplifyRule_Visitor().visit(nr_deepcopy_tree(expr))
+            if empty in step.children:
+                has_empty = True
+                step.children = [alt for alt in step.children if alt != empty]
+
         try:
-            return self.rules_cache[expr]
+            t = self.rules_cache[expr]
         except KeyError:
             new_name = self._name_rule(type_)
             t = NonTerminal(new_name)
-            tree = ST('expansions', [
-                ST('expansion', [expr]),
-                ST('expansion', [t, expr])
-            ])
-            return self._add_rule(expr, new_name, tree)
+            # Normally H: X | H X. For (X | empty)* and (X | empty)+, use
+            # H: empty | H X so there is one way to stop and no H: H rule.
+            expansions = [empty if has_empty else ST('expansion', [expr])]
+            if not has_empty or step.children:
+                expansions.append(ST('expansion', [t, step]))
+            t = self._add_rule(expr, new_name, ST('expansions', expansions))
+
+        if type_ == 'star' and not has_empty:
+            return ST('expansions', [t, empty])
+        return t
 
     def _add_repeat_rule(self, a, b, target, atom):
         """Generate a rule that repeats target ``a`` times, and repeats atom ``b`` times.
@@ -348,18 +363,9 @@ class EBNF_to_BNF(Transformer_InPlace):
             empty = ST('expansion', [])
             return ST('expansions', [rule, empty])
         elif op.value == '+':
-            # a : b c+ d
-            #   -->
-            # a : b _c d
-            # _c : _c c | c;
             return self._add_recurse_rule('plus', rule)
         elif op.value == '*':
-            # a : b c* d
-            #   -->
-            # a : b _c? d
-            # _c : _c c | c;
-            new_name = self._add_recurse_rule('star', rule)
-            return ST('expansions', [new_name, ST('expansion', [])])
+            return self._add_recurse_rule('star', rule)
         elif op.value == '~':
             if len(args) == 1:
                 mn = mx = int(args[0])
