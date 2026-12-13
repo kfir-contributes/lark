@@ -317,7 +317,10 @@ def check_lalr_stability():
 
 def check_visibility(expected_errors):
     """Token equality for matching can differ from token visibility in the parse tree."""
+    from hashlib import sha256
     from lark import Lark, Tree
+
+    digest = sha256()
 
     lexers = ("basic", "dynamic", "dynamic_complete")
     forms = [
@@ -337,6 +340,7 @@ def check_visibility(expected_errors):
         for left, right in ((1, 1), (3, 2), (2, 3)):
             text = "a" * left + "-" + "a" * right
             got = parser.parse(text)
+            digest.update(repr((grammar, lexer, text, got)).encode("utf-8"))
             expected = Tree("start", [Tree("shown", ["a"] * left), Tree("hidden", [])])
             if got != expected:
                 mismatches.append((grammar, lexer, text, got, expected))
@@ -363,6 +367,7 @@ def check_visibility(expected_errors):
         for left, right in ((1, 1), (1, 2), (2, 1), (2, 3)):
             text = "ab" * left + "-" + "ab" * right
             got = parser.parse(text)
+            digest.update(repr((grammar, lexer, text, got)).encode("utf-8"))
             expected = Tree("start", [
                 Tree("left", visible(a) * left),
                 Tree("right", visible(b) * right),
@@ -372,6 +377,7 @@ def check_visibility(expected_errors):
             total += 1
     print(f"Paired-token visibility: {total - len(mismatches)}/{total}")
     assert (total, len(mismatches)) == (576, expected_errors[1]), mismatches[:1]
+    print("Token outcomes:", digest.hexdigest())
 
 
 def main():

@@ -1,4 +1,4 @@
-name: Count Earley derivations and check repeated optionals
+name: Separate Earley repetition and token filtering changes
 on:
   push:
     branches: [ci/check-repetition-parses]
@@ -9,7 +9,7 @@ permissions:
 jobs:
   counts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -19,78 +19,75 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
-      - name: Pin five versions including the earlier nested and token counterexamples
+      - name: Verify the isolated patch and prepare four exact snapshots
         run: |
-          test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~6)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
-          test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~4)" = "528cb38769dc6283b5275d038e03b283250ac12a"
-          test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507^)" = "14b126b71099959fdf9abbb1853bb470d97d5979"
-          test "$(git rev-parse HEAD^2^)" = "f52c0fc43a1ff39622210acc8ecab521a435d507"
-          git diff --exit-code HEAD^2 HEAD -- . ':!.github/check_nested.py' ':!.github/check_repetitions.py' ':!.github/check_forests.py' ':!.github/workflows/tests.yml'
-          git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 HEAD^2 -- .github/workflows
+          set -eo pipefail
+          base=70bc2f773a047b2212e5af45771e9852b07e73f3
+          patch=$(git rev-parse HEAD^2)
+          test "$(git rev-parse "$patch^")" = "$base"
+          test "$(git rev-parse "$patch^{tree}")" = "d3194dd561568c930780245529821b204297256a"
+          git diff --exit-code HEAD^2 HEAD -- . ':!.github/check_scope.py' ':!.github/check_repetitions.py' ':!.github/check_forests.py' ':!.github/check_nested.py' ':!.github/workflows/tests.yml'
+          git diff --exit-code "$base" "$patch" -- .github
+          # Apply the separate proposal in lark-parser/lark#1678 locally only.
+          filters=9ca7e7b88702e48fd45c3f94087789f58462f2ed
+          git fetch --no-tags --no-write-fetch-head https://github.com/lark-parser/lark.git "$filters"
+          test "$(git merge-base "$base" "$filters")" = "9a4fb9c7458e8155636773a3cded0016d52516da"
+          filtering=$(git merge-tree --write-tree "$base" "$filters")
+          together=$(git merge-tree --write-tree "$patch" "$filters")
+          test "$filtering" = "df03abe7928cb86bc3dc7ed83b223c4cb30f2e6c"
+          test "$together" = "08b36db258049f95de3ad69bd376ab0a25d386de"
+          echo "Master $base, repetition $patch, separate PR 1678 $filters"
+          echo "Filtering on master $filtering, both on master $together"
+          mkdir "$RUNNER_TEMP"/{upstream,filtering,repetition,together}
+          git archive "$base" lark | tar -x -C "$RUNNER_TEMP/upstream"
+          git archive "$filtering" lark | tar -x -C "$RUNNER_TEMP/filtering"
+          git archive "$patch" lark | tar -x -C "$RUNNER_TEMP/repetition"
+          git archive "$together" lark tests examples pyproject.toml tox.ini | tar -x -C "$RUNNER_TEMP/together"
           test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
-          mkdir "$RUNNER_TEMP/before" "$RUNNER_TEMP/first" "$RUNNER_TEMP/filters" "$RUNNER_TEMP/direct"
-          git archive f52c0fc43a1ff39622210acc8ecab521a435d507 lark | tar -x -C "$RUNNER_TEMP/direct"
-          git archive 70bc2f773a047b2212e5af45771e9852b07e73f3 lark | tar -x -C "$RUNNER_TEMP/before"
-          git archive 528cb38769dc6283b5275d038e03b283250ac12a lark | tar -x -C "$RUNNER_TEMP/first"
-          git archive 14b126b71099959fdf9abbb1853bb470d97d5979 lark | tar -x -C "$RUNNER_TEMP/filters"
-      - name: Demonstrate the original bug and the two missed cases
+          mkdir -p "$RUNNER_TEMP/together/tests/test_nearley/nearley"
+          git -C tests/test_nearley/nearley archive HEAD | tar -x -C "$RUNNER_TEMP/together/tests/test_nearley/nearley"
+      - name: Reproduce the same 42 failures with and without the token proposal
         run: |
           python -m pip install -r test-requirements.txt
           cd "$RUNNER_TEMP"
-          for version in before first; do
-            if PYTHONPATH="$RUNNER_TEMP/$version:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases > "$version.log" 2>&1; then
+          for version in upstream filtering; do
+            echo "New tests against $version"
+            if PYTHONPATH="$RUNNER_TEMP/$version:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_ -k test_nested_repetition > "$version.log" 2>&1; then
               echo "Unexpected pass on $version"
               exit 1
             fi
-            echo "Test results for $version"
-            grep '^Ran 16 tests' "$version.log"
-            grep '^FAILED' "$version.log"
+            grep -m 1 -A 7 '^FAIL: test_repeated_optional ' "$version.log"
+            grep '^Ran 22 tests' "$version.log"
+            grep -Fx 'FAILED (failures=42)' "$version.log"
           done
-          grep -m 1 -A 8 '^FAIL: test_repeated_optional ' before.log
-          grep -Fx 'FAILED (failures=24)' before.log
-          grep -m 1 '^ERROR: test_repeated_optional_with_common_prefix ' first.log
-          grep -m 1 -A 8 '^FAIL: test_repeated_optional_named_empty ' first.log
-          grep -Fx 'FAILED (failures=3, errors=2)' first.log
-      - name: Show the 18 token policy regressions in the preceding revision
+      - name: Verify the 22 focused tests on the isolated fix and 52 on both changes
         run: |
-          python -I .github/check_repetitions.py "$RUNNER_TEMP/filters" --before-filters
+          python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_ -k test_nested_repetition
+          cd "$RUNNER_TEMP/together"
+          python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_ -k test_nested_repetition
+      - name: Compare every measured token outcome, partition count and LALR result
+        run: |
+          set -eo pipefail
           cd "$RUNNER_TEMP"
-          if PYTHONPATH="$RUNNER_TEMP/filters:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_repetition_token_filtering > filters.log 2>&1; then
-            echo "Unexpected pass on the earlier cache key"
+          for version in upstream filtering repetition together; do
+            python -IB "$GITHUB_WORKSPACE/.github/check_scope.py" "$version" "$version" | tee "$version.out"
+            grep '^Token outcomes: ' "$version.out" > "$version.tokens"
+            grep '^LALR rules and outcomes: ' "$version.out" > "$version.lalr"
+            diff -u upstream.lalr "$version.lalr"
+          done
+          diff -u upstream.tokens repetition.tokens
+          diff -u filtering.tokens together.tokens
+          if cmp -s upstream.tokens filtering.tokens; then
+            echo "The separate filtering change had no effect"
             exit 1
           fi
-          grep -m 1 -A 8 '^FAIL: test_repetition_token_filtering ' filters.log
-          grep '^Ran 3 tests' filters.log
-          grep -Fx 'FAILED (failures=18)' filters.log
-      - name: Reproduce 15 nested failures across the three lexers
+          echo "All 3,492 token outcomes match within each pair. All 48,400 LALR outcomes match across the four runs."
+      - name: Check Nearley and the full project suite on the isolated fix
         run: |
-          cd "$RUNNER_TEMP"
-          if PYTHONPATH="$RUNNER_TEMP/direct:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_nested_repetition > direct.log 2>&1; then
-            echo "Unexpected pass with direct repetitions only"
-            exit 1
-          fi
-          grep -m 1 -A 8 '^FAIL: test_nested_repetition ' direct.log
-          grep '^Ran 3 tests' direct.log
-          grep -Fx 'FAILED (failures=15)' direct.log
-      - name: Confirm all 22 selected tests pass
-        run: python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases -k test_repetition_token_filtering -k test_nested_repetition
-      - name: Check token visibility, counts, suffixes, positions and reconstruction
+          python -m unittest -v tests.test_nearley.test_nearley
+          python -m tests
+      - name: Check Nearley and the full project suite with the token proposal
         run: |
-          set -o pipefail
-          python -I .github/check_repetitions.py "$RUNNER_TEMP/before" --baseline | tee "$RUNNER_TEMP/base-check.log"
-          python -I .github/check_repetitions.py . | tee "$RUNNER_TEMP/revised-check.log"
-          grep '^LALR rules and outcomes: ' "$RUNNER_TEMP/base-check.log" > "$RUNNER_TEMP/base.digest"
-          grep '^LALR rules and outcomes: ' "$RUNNER_TEMP/revised-check.log" > "$RUNNER_TEMP/revised.digest"
-          diff -u "$RUNNER_TEMP/base.digest" "$RUNNER_TEMP/revised.digest"
-      - name: Count derivations without expanding the forest
-        run: |
-          python -IB .github/check_forests.py "$RUNNER_TEMP/before" --baseline
-          python -IB .github/check_forests.py .
-      - name: Count nested derivations and check prefix sharing, tokens and aliases
-        run: |
-          python -IB .github/check_nested.py "$RUNNER_TEMP/direct" --baseline
-          python -IB .github/check_nested.py .
-      - name: Confirm the Nearley suite runs on Python 3.10
-        run: python -m unittest -v tests.test_nearley.test_nearley
-      - name: Run the complete project suite
-        run: python -m tests
+          cd "$RUNNER_TEMP/together"
+          python -m unittest -v tests.test_nearley.test_nearley
+          python -m tests

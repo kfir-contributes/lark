@@ -558,20 +558,17 @@ def _make_full_earley_test(LEXER):
                     trees = CollapseAmbiguities().transform(parser.parse(text))
                     self.assertEqual([''.join(t.children) for t in trees], [text] * count)
 
-        def test_repetition_token_filtering(self):
-            # A named terminal and the corresponding literal have the same
-            # terminal name, but only the named one is normally kept.
-            for kept, hidden in [
-                ('!kept: ("a"?)*', 'hidden: ("a")+'),
-                ('kept: (A?)*', 'hidden: ("a"?)+'),
-                ('kept: A+', 'hidden: "a"+'),
-            ]:
-                for rules in [(kept, hidden), (hidden, kept)]:
-                    grammar = 'start: kept "-" hidden\nA: "a"\n' + '\n'.join(rules)
-                    with self.subTest(rules=rules):
-                        parser = Lark(grammar, parser='earley', lexer=LEXER)
-                        expected = Tree('start', [Tree('kept', ['a', 'a']), Tree('hidden', [])])
-                        self.assertEqual(parser.parse('aa-a'), expected)
+        def test_repeated_optional_keeps_tokens(self):
+            # Removing the empty step makes the two repeated parts look
+            # alike, but the quoted literals must still be filtered out.
+            rules = ['left: ((A "b")?)*', 'right: ("a" B)+']
+            for order in (rules, rules[::-1]):
+                grammar = 'start: left "-" right\nA: "a"\nB: "b"\n' + '\n'.join(order)
+                with self.subTest(order=order):
+                    parser = Lark(grammar, parser='earley', lexer=LEXER)
+                    left, right = parser.parse('ab-ab').children
+                    self.assertEqual(left.children, ['a'])
+                    self.assertEqual(right.children, ['b'])
 
         def test_repeated_empty_alternative(self):
             # Both inlined rules produce the same tree, but are distinct parses.

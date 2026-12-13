@@ -246,102 +246,22 @@ class EBNF_to_BNF(Transformer_InPlace):
         self.rules_cache[key] = t
         return t
 
-    def _repetition_key(self, expr: Union[Tree, Symbol]) -> Union[Tree, Symbol, Tuple]:
-        # Earley can share the nonempty part of (A?)* with (A)+. Terminal
-        # equality ignores filter_out, so also compare which tokens are kept.
-        if self.for_earley:
-            if isinstance(expr, Tree):
-                terminals = expr.scan_values(lambda s: isinstance(s, Terminal))
-                return expr, tuple(t.filter_out for t in terminals)
-            if isinstance(expr, Terminal):
-                return expr, expr.filter_out
-        return expr
-
-    def _add_recurse_rule(self, type_: str, expr: Union[Tree, Symbol]):
-        key = self._repetition_key(expr)
+    def _add_recurse_rule(self, type_: str, expr: Tree):
         try:
-            return self.rules_cache[key]
+            return self.rules_cache[expr]
         except KeyError:
             new_name = self._name_rule(type_)
             t = NonTerminal(new_name)
+            # Keep the original expression as the cache key. Moving the empty
+            # choice in LALR would change lookahead on shared prefixes.
+            step = expr
+            if self.for_earley and isinstance(expr, Tree):
+                step = self._repetition_step(t, expr)
             tree = ST('expansions', [
-                ST('expansion', [expr]),
-                ST('expansion', [t, expr])
+                ST('expansion', [step]),
+                ST('expansion', [t, step])
             ])
-            return self._add_rule(key, new_name, tree)
-
-    def _positive_sequence(self, symbols: Sequence[NonTerminal]) -> Optional[NonTerminal]:
-        # A sequence P? Q? is nonempty if P matches (followed by Q?),
-        # or if P is absent and Q matches. Reuse the nonempty prefix
-        # to keep the number of symbols in the generated grammar linear.
-        prefix = None
-        for symbol in symbols:
-            positive = self._optional_repeats[symbol]
-            if positive is None:
-                continue
-            if prefix is None:
-                prefix = positive
-                continue
-            key = (prefix, symbol)
-            if key not in self.rules_cache:
-                rule = ST('expansions', [
-                    ST('expansion', [prefix, symbol]),
-                    ST('expansion', [positive]),
-                ])
-                self._add_rule(key, self._name_rule('nonempty'), rule)
-            prefix = self.rules_cache[key]
-        return prefix
-
-    def _positive_step(self, expr: Tree) -> Optional[Tree]:
-        """Remove empty steps contributed by optional expressions and generated repeats."""
-        optionals = self._optional_repeats
-        if ST('expansion', []) not in expr.iter_subtrees():
-            if not optionals or not any(expr.scan_values(lambda s: s in optionals)):
-                return None
-
-        # Leave the original expression (the cache key) and [] placeholders alone.
-        step = SimplifyRule_Visitor().visit(nr_deepcopy_tree(expr))
-        if any(step.scan_values(lambda s: s is _EMPTY)):
-            return None
-
-        nullable = False
-        alternatives = []
-        for expansion in step.children:
-            helpers = [s for s in expansion.children if isinstance(s, NonTerminal) and s in optionals]
-            if len(helpers) != len(expansion.children):
-                alternatives.append(expansion)
-                continue
-
-            nullable = True
-            positive = self._positive_sequence(helpers)
-            if positive is not None:
-                alternatives.append(ST('expansion', [positive]))
-
-        return ST('expansions', alternatives) if nullable else None
-
-    def _repetition(self, type_: str, expr: Union[Tree, Symbol]):
-        empty = ST('expansion', [])
-        # Moving the empty choice changes LALR lookahead for shared prefixes.
-        if self.for_earley and isinstance(expr, Tree):
-            step = self._positive_step(expr)
-            if step is not None:
-                key = self._repetition_key(expr)
-                if key in self.rules_cache:
-                    return self.rules_cache[key]
-
-                # Keep a separate optional rule so distinct aliases survive
-                # in the enclosing rule even when the input is empty.
-                optional = ST('expansions', [empty])
-                positive = None
-                if step.children:
-                    positive = self._add_recurse_rule(type_, step)
-                    optional.children.insert(0, ST('expansion', [positive]))
-                helper = self._add_rule(key, self._name_rule(type_), optional)
-                self._optional_repeats[helper] = positive
-                return helper
-
-        positive = self._add_recurse_rule(type_, expr)
-        return ST('expansions', [positive, empty]) if type_ == 'star' else positive
+            return self._add_rule(expr, new_name, tree)
 
     def _add_repeat_rule(self, a, b, target, atom):
         """Generate a rule that repeats target ``a`` times, and repeats atom ``b`` times.
@@ -431,14 +351,78 @@ class EBNF_to_BNF(Transformer_InPlace):
 
         return ST('expansions', [ST('expansion', [mn_target] + [diff_opt_target])])
 
+    def _positive_sequence(self, symbols: Sequence[NonTerminal]) -> Optional[NonTerminal]:
+        # A sequence P? Q? is nonempty if P matches (followed by Q?),
+        # or if P is absent and Q matches. Reuse the nonempty prefix
+        # to keep the number of symbols in the generated grammar linear.
+        prefix = None
+        for symbol in symbols:
+            positive = self._optional_repeats[symbol]
+            if positive is None:
+                continue
+            if prefix is None:
+                prefix = positive
+                continue
+            key = (prefix, symbol)
+            if key not in self.rules_cache:
+                rule = ST('expansions', [
+                    ST('expansion', [prefix, symbol]),
+                    ST('expansion', [positive]),
+                ])
+                self._add_rule(key, self._name_rule('nonempty'), rule)
+            prefix = self.rules_cache[key]
+        return prefix
+
+    def _repetition_step(self, target: NonTerminal, expr: Tree) -> Tree:
+        """Remove empty steps contributed by optional expressions and generated repeats."""
+        optionals = self._optional_repeats
+        if ST('expansion', []) not in expr.iter_subtrees():
+            if not optionals or not any(expr.scan_values(lambda s: s in optionals)):
+                return expr
+
+        # Leave the original expression (the cache key) and [] placeholders alone.
+        step = SimplifyRule_Visitor().visit(nr_deepcopy_tree(expr))
+        if any(step.scan_values(lambda s: s is _EMPTY)):
+            return expr
+
+        nullable = False
+        alternatives = []
+        for expansion in step.children:
+            helpers = [s for s in expansion.children if isinstance(s, NonTerminal) and s in optionals]
+            if len(helpers) != len(expansion.children):
+                alternatives.append(expansion)
+                continue
+
+            nullable = True
+            positive = self._positive_sequence(helpers)
+            if positive is not None:
+                alternatives.append(ST('expansion', [positive]))
+
+        if not nullable:
+            return expr
+
+        # Keep the empty choice outside the repeated step. A separate
+        # wrapper preserves distinct aliases on empty input.
+        wrapper = ST('expansions', [ST('expansion', [])])
+        if alternatives:
+            wrapper.children.insert(0, ST('expansion', [target]))
+        helper = self._add_rule((target, 'optional'), self._name_rule('optional'), wrapper)
+        optionals[helper] = target if alternatives else None
+        return ST('expansions', alternatives)
+
     def expr(self, rule: Tree, op: Token, *args):
         if op.value == '?':
             empty = ST('expansion', [])
             return ST('expansions', [rule, empty])
-        elif op.value == '+':
-            return self._repetition('plus', rule)
-        elif op.value == '*':
-            return self._repetition('star', rule)
+        elif op.value in ('+', '*'):
+            part = self._add_recurse_rule('plus' if op.value == '+' else 'star', rule)
+            # A nullable plus and a nullable star share the same wrapper.
+            optional = self.rules_cache.get((part, 'optional'))
+            if optional is not None:
+                return optional
+            if op.value == '*':
+                return ST('expansions', [part, ST('expansion', [])])
+            return part
         elif op.value == '~':
             if len(args) == 1:
                 mn = mx = int(args[0])
