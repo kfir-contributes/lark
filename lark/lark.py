@@ -441,7 +441,9 @@ class Lark(Serialize, Generic[_Return_T]):
             terminals_to_keep = set()
 
         # Compile the EBNF grammar into BNF
-        self.terminals, self.rules, self.ignore_tokens = self.grammar.compile(self.options.start, terminals_to_keep)
+        self.terminals, self.rules, self.ignore_tokens = self.grammar.compile(
+            self.options.start, terminals_to_keep, for_earley=self.options.parser == 'earley'
+        )
 
         if self.options.edit_terminals:
             for t in self.terminals:
