@@ -1,4 +1,4 @@
-name: Check repeated optionals and token visibility
+name: Count Earley derivations and check repeated optionals
 on:
   push:
     branches: [ci/check-repetition-parses]
@@ -24,7 +24,7 @@ jobs:
           test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~6)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
           test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~4)" = "528cb38769dc6283b5275d038e03b283250ac12a"
           test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507^)" = "14b126b71099959fdf9abbb1853bb470d97d5979"
-          git diff --exit-code f52c0fc43a1ff39622210acc8ecab521a435d507 HEAD -- . ':!.github/check_repetitions.py' ':!.github/workflows/tests.yml'
+          git diff --exit-code f52c0fc43a1ff39622210acc8ecab521a435d507 HEAD -- . ':!.github/check_repetitions.py' ':!.github/check_forests.py' ':!.github/workflows/tests.yml'
           git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 f52c0fc43a1ff39622210acc8ecab521a435d507 -- .github/workflows
           test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
           mkdir "$RUNNER_TEMP/before" "$RUNNER_TEMP/first" "$RUNNER_TEMP/filters"
@@ -70,6 +70,10 @@ jobs:
           grep '^LALR rules and outcomes: ' "$RUNNER_TEMP/base-check.log" > "$RUNNER_TEMP/base.digest"
           grep '^LALR rules and outcomes: ' "$RUNNER_TEMP/revised-check.log" > "$RUNNER_TEMP/revised.digest"
           diff -u "$RUNNER_TEMP/base.digest" "$RUNNER_TEMP/revised.digest"
+      - name: Count derivations without expanding the forest
+        run: |
+          python -IB .github/check_forests.py "$RUNNER_TEMP/before" --baseline
+          python -IB .github/check_forests.py .
       - name: Confirm the Nearley suite runs on Python 3.10
         run: python -m unittest -v tests.test_nearley.test_nearley
       - name: Run the complete project suite
