@@ -335,10 +335,34 @@ class EBNF_to_BNF(Transformer_InPlace):
                 )
             return symbol
 
-    def _generate_repeats(self, rule: Tree, mn: int, mx: int):
+    def _range_atom(self, rule: Tree, mn: int, mx: int, choices: List[Tree]) -> NonTerminal:
+        # Keep ranges with different bounds distinct for aliases. Literals
+        # and named terminals can compare equal but filter differently.
+        filters = tuple(t.filter_out for t in rule.scan_values(lambda t: isinstance(t, Terminal)))
+        key = (rule, mn, mx, filters, 'atom')
+        if key not in self.rules_cache:
+            atom = ST('expansions', choices or [ST('expansion', [])])
+            symbol = self._add_rule(key, self._name_rule('atom'), atom)
+            if not choices:
+                self._optional_repeats[symbol] = None
+        return self.rules_cache[key]
+
+    def _generate_repeats(self, rule: Union[Tree, Symbol], mn: int, mx: int):
         """Generates a rule tree that repeats ``rule`` exactly between ``mn`` to ``mx`` times.
         """
-        # For a small number of repeats, we can take the naive approach
+        # Empty slots can pad any shorter match to mn. Split them out
+        # before assigning atoms to fixed-size blocks.
+        if self.for_earley and mx > 1 and isinstance(rule, Tree):
+            choices = self._nonempty_alternatives(rule)
+            if choices is not None and mx >= REPEAT_BREAK_THRESHOLD:
+                rule = self._range_atom(rule, mn, mx, choices)
+                if not choices:
+                    return rule
+                mn = 0
+            elif choices and len(choices) == 1 and ST('expansion', []) in rule.iter_subtrees():
+                # Avoid expanding 2**mx ways of placing the same optional atom.
+                rule, mn = choices[0], 0
+
         if mx < REPEAT_BREAK_THRESHOLD:
             return ST('expansions', [ST('expansion', [rule] * n) for n in range(mn, mx + 1)])
 
@@ -388,17 +412,17 @@ class EBNF_to_BNF(Transformer_InPlace):
             prefix = self.rules_cache[key]
         return prefix
 
-    def _repetition_step(self, target: NonTerminal, expr: Tree) -> Tree:
-        """Remove empty steps contributed by optional expressions and generated repeats."""
+    def _nonempty_alternatives(self, expr: Tree) -> Optional[List[Tree]]:
+        """Split off a generated empty alternative, or return None if there isn't one."""
         optionals = self._optional_repeats
         if ST('expansion', []) not in expr.iter_subtrees():
             if not optionals or not any(expr.scan_values(lambda s: s in optionals)):
-                return expr
+                return None
 
         # Leave the original expression (the cache key) and [] placeholders alone.
         step = SimplifyRule_Visitor().visit(nr_deepcopy_tree(expr))
         if any(step.scan_values(lambda s: s is _EMPTY)):
-            return expr
+            return None
 
         nullable = False
         alternatives = []
@@ -413,7 +437,11 @@ class EBNF_to_BNF(Transformer_InPlace):
             if positive is not None:
                 alternatives.append(ST('expansion', [positive]))
 
-        if not nullable:
+        return alternatives if nullable else None
+
+    def _repetition_step(self, target: NonTerminal, expr: Tree) -> Tree:
+        alternatives = self._nonempty_alternatives(expr)
+        if alternatives is None:
             return expr
 
         # Keep the empty choice outside the repeated step. A separate
@@ -422,7 +450,7 @@ class EBNF_to_BNF(Transformer_InPlace):
         if alternatives:
             wrapper.children.insert(0, ST('expansion', [target]))
         helper = self._add_rule((target, 'optional'), self._name_rule('optional'), wrapper)
-        optionals[helper] = target if alternatives else None
+        self._optional_repeats[helper] = target if alternatives else None
         return ST('expansions', alternatives)
 
     def expr(self, rule: Tree, op: Token, *args):
