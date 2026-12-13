@@ -1,34 +1,121 @@
-name: Tests
-on: [push, pull_request]
+name: Compare compact optional fields with the original grammar
+on:
+  push:
+    branches: [ci/check-optional-fields]
+
+permissions:
+  contents: read
 
 jobs:
-  build:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15-dev", "pypy-3.10"]
-        os: [ubuntu-latest]
-        include:
-          # setup-python has no 3.8 or 3.9 build for the ubuntu-latest image (26.04)
-          - os: ubuntu-24.04
-            python-version: "3.8"
-          - os: ubuntu-24.04
-            python-version: "3.9"
-          - os: windows-latest
-            python-version: "3.14"
-
+  fields:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          persist-credentials: false
+          fetch-depth: 0
           submodules: recursive
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install dependencies
+          python-version: "3.10"
+      - name: Verify the two source trees and the comparison script
         run: |
-          python -m pip install --upgrade pip
-          pip install -r test-requirements.txt
-      - name: Run tests
+          set -eo pipefail
+          base=70bc2f773a047b2212e5af45771e9852b07e73f3
+          candidate=f1460df0f2c313a60fe3930372f1d45121e4b85b
+          test "$(git rev-parse HEAD^)" = "$candidate"
+          test "$(git rev-parse "$candidate~3")" = "$base"
+          test "$(git rev-parse "$candidate^{tree}")" = "f841b04056ae5c5c9ef60b73841f5eb514091dcf"
+          git diff --exit-code "$base" "$candidate" -- .github
+          git diff --exit-code "$candidate" HEAD -- . ':!.github/workflows/tests.yml' ':!.github/check_fields.py'
+          echo "d5d994f703ef4bddd3c9453757665f58cb18248264bd7975df37ffefd453fc58  .github/check_fields.py" | sha256sum -c
+          echo "Reference $base and candidate $candidate"
+          mkdir "$RUNNER_TEMP/early" "$RUNNER_TEMP/upstream"
+          git archive "$candidate^" lark tests examples pyproject.toml | tar -x -C "$RUNNER_TEMP/early"
+          git archive "$base" lark tests examples pyproject.toml | tar -x -C "$RUNNER_TEMP/upstream"
+      - name: Run the new regression tests on unchanged Lark
         run: |
+          set -eo pipefail
+          python -m pip install -r test-requirements.txt
+          tests=(
+            tests.test_grammar.TestGrammar.test_many_optional_fields
+            tests.test_grammar.TestGrammar.test_optional_field_callbacks
+            tests.test_grammar.TestGrammar.test_optional_field_placeholders
+            tests.test_grammar.TestGrammar.test_repeated_optional_field
+            tests.test_grammar.TestGrammar.test_optional_fields_shared_prefix
+          )
+          token_tests=(
+            tests.test_grammar.TestGrammar.test_optional_fields_edited_tokens
+            tests.test_grammar.TestGrammar.test_optional_fields_ignored_tokens
+          )
+          cp tests/test_grammar.py "$RUNNER_TEMP/upstream/tests/"
+          cp tests/test_grammar.py "$RUNNER_TEMP/early/tests/"
+          (
+            cd "$RUNNER_TEMP/upstream"
+            if python -m unittest -v "${tests[@]}" > "$RUNNER_TEMP/control.log" 2>&1; then
+              echo "Expected the five rule count assertions to fail on the reference"
+              exit 1
+            fi
+            cat "$RUNNER_TEMP/control.log"
+            grep -Fx 'FAILED (failures=5)' "$RUNNER_TEMP/control.log"
+            test "$(grep -c '^AssertionError: 521 not less than or equal to 36' "$RUNNER_TEMP/control.log")" = 2
+            test "$(grep -c '^AssertionError: 512 not less than 50' "$RUNNER_TEMP/control.log")" = 3
+          )
+          (cd "$RUNNER_TEMP/upstream" && python -m unittest -v "${token_tests[@]}")
+          (
+            cd "$RUNNER_TEMP/early"
+            if python -m unittest -v "${token_tests[@]}" > "$RUNNER_TEMP/earlier.log" 2>&1; then
+              echo "Expected the first optimization to alter two ambiguous parses"
+              exit 1
+            fi
+            cat "$RUNNER_TEMP/earlier.log"
+            grep -Fx 'FAILED (failures=2)' "$RUNNER_TEMP/earlier.log"
+          )
+          python -m unittest -v "${tests[@]}" "${token_tests[@]}"
+      - name: Compare every subset of twelve fields and the mixed and nested controls
+        env:
+          PYTHONHASHSEED: "1234"
+        run: |
+          set -eo pipefail
+          python -B .github/check_fields.py "$RUNNER_TEMP/upstream" --before | tee "$RUNNER_TEMP/before.log"
+          python -B .github/check_fields.py . | tee "$RUNNER_TEMP/after.log"
+          grep '^Digest ' "$RUNNER_TEMP/before.log" > "$RUNNER_TEMP/before.txt"
+          grep '^Digest ' "$RUNNER_TEMP/after.log" > "$RUNNER_TEMP/after.txt"
+          test "$(wc -l < "$RUNNER_TEMP/before.txt")" -eq 8
+          diff -u "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/after.txt"
+          echo "All eight digests including named fields, token positions and default choices match."
+      - name: Check the candidate and the optional Nearley imports
+        run: |
+          python -m unittest -v tests.test_nearley.test_nearley
           python -m tests
+      - name: Check the interaction with four independent changes in temporary snapshots
+        run: |
+          set -eo pipefail
+          patch=$(git rev-parse HEAD^)
+          # Test vera-rubin's separate lark-parser/lark#1678 without including it in the change.
+          filter=9ca7e7b88702e48fd45c3f94087789f58462f2ed
+          # SAY-5's #1680 touches callback lookup. Keep it isolated as well.
+          labels=3b04733d3de39178bece00bf35545a69f229a430
+          # #1629 by binggao1230 and #1648 by mmustafasenoglu both address placeholder padding.
+          first=2a6381b3d798308b72f297a8b42d781d4def43d4
+          second=89d58558d7a37fd749050d80db1fbad58ec43282
+          git fetch --no-tags --no-write-fetch-head https://github.com/lark-parser/lark.git "$filter" "$labels" "$first" "$second"
+          test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
+          check_pair() {
+            label=$1
+            other=$2
+            result=$(git merge-tree --write-tree "$patch" "$other")
+            test "$result" = "$3"
+            echo "Checking $label at $other with $patch on tree $result"
+            dir="$RUNNER_TEMP/$label"
+            mkdir "$dir"
+            git archive "$result" lark tests examples pyproject.toml tox.ini | tar -x -C "$dir"
+            mkdir -p "$dir/tests/test_nearley/nearley"
+            git -C tests/test_nearley/nearley archive HEAD | tar -x -C "$dir/tests/test_nearley/nearley"
+            (cd "$dir" && python -m tests)
+          }
+          check_pair token-filtering "$filter" 0eea09601fca119c80e52932ef09b0823852f006
+          check_pair callback-labels "$labels" af4a284713fafe048de379e7ee6831b04184c92a
+          check_pair optional-padding "$first" 1f7180e0eb815956b621b1609c28966831c7c1ee
+          check_pair shorter-alternatives "$second" e57d9ff2aaf1649c183ef4b9399d7b025252fa13
