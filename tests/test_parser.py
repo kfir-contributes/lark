@@ -563,6 +563,43 @@ def _make_full_earley_test(LEXER):
                     trees = CollapseAmbiguities().transform(parser.parse(text))
                     self.assertEqual([''.join(t.children) for t in trees], [text] * count)
 
+        def test_optional_range_atom(self):
+            for expr, text in [
+                ('(A?)~5', 'aaa'),
+                ('(A?)~50', ''),
+                ('(A?)~0..50', 'a'),
+                ('(A?)~25..50', 'a'),
+                ('((A?)~0..50)*', ''),
+                ('((A?)~50)+', 'a'),
+                ('((A~0)~50)*', ''),
+            ]:
+                with self.subTest(expr=expr):
+                    grammar = 'start: %s\nA: "a"' % expr
+                    parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+                    tree = parser.parse(text)
+                    self.assertEqual(tree.data, 'start')
+                    self.assertEqual(tree.children, list(text))
+
+            # An optional atom can be absent in every slot. The upper bound still applies.
+            parser = Lark('start: (A?)~50\nA: "a"', parser='earley', lexer=LEXER)
+            self.assertEqual(parser.parse('a' * 50), Tree('start', ['a'] * 50))
+            self.assertRaises(UnexpectedInput, parser.parse, 'a' * 51)
+
+        def test_optional_range_preserves_aliases(self):
+            for atom in ('A?', 'A~0'):
+                with self.subTest(atom=atom):
+                    grammar = 'start: (%s)~50 -> left\n     | (%s)~0..50 -> right\nA: "a"' % (atom, atom)
+                    parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+                    result = parser.parse('')
+                    self.assertEqual(result.data, '_ambig')
+                    self.assertEqual(len(result.children), 2)
+                    self.assertCountEqual(result.children, [Tree('left', []), Tree('right', [])])
+
+        def test_optional_range_keeps_tokens(self):
+            grammar = 'start: ((A "b")?)~50 "-" ("a" B)~0..50\nA: "a"\nB: "b"'
+            parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+            self.assertEqual(parser.parse('ab-ab'), Tree('start', ['a', 'b']))
+
         def test_repeated_optional_keeps_tokens(self):
             # Removing the empty step makes the two repeated parts look
             # alike, but the quoted literals must still be filtered out.
