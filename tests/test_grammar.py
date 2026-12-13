@@ -306,6 +306,31 @@ class TestGrammar(TestCase):
             tree = p.parse('bi')
             self.assertEqual((tree.meta.start_pos, tree.meta.end_pos), (0, 2))
 
+    def test_optional_fields_edited_tokens(self):
+        # Editing token patterns can make distinct literals overlap. On "aac"
+        # the default choice takes one 'a' each for A and B, then C.
+        from lark.lexer import PatternRE
+
+        def edit(token):
+            if token.name == 'A':
+                token.pattern = PatternRE('a+')
+
+        grammar = 'start: A? B? C? D? E? F? G? H? I?\nA: "x"\nB: "a"'
+        grammar += ''.join('\n%s: "%s"' % (s, s.lower()) for s in 'CDEFGHI')
+        p = Lark(grammar, parser='earley', lexer='dynamic_complete', edit_terminals=edit)
+        self.assertEqual([x.type for x in p.parse('aac').children], ['A', 'B', 'C'])
+
+    def test_optional_fields_ignored_tokens(self):
+        # Ignored text may also match a field. Keep the original alternatives
+        # and token positions when Earley reports the ambiguity.
+        from lark.visitors import CollapseAmbiguities
+
+        grammar = 'start: A? B? C? D? E? F? G? H? I?\n%ignore A'
+        grammar += ''.join('\n%s: "%s"' % (s, s.lower()) for s in 'ABCDEFGHI')
+        p = Lark(grammar, parser='earley', ambiguity='explicit')
+        trees = CollapseAmbiguities().transform(p.parse('aac'))
+        self.assertCountEqual([tuple(x.start_pos for x in t.children) for t in trees], [(1, 2), (2,)])
+
     def test_repeated_optional_field(self):
         # Either 'a' can match a single letter. Inlining folds the identical
         # alternatives, so introducing a new helper here would add ambiguity.

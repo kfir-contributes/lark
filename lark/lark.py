@@ -441,7 +441,7 @@ class Lark(Serialize, Generic[_Return_T]):
             terminals_to_keep = set()
 
         # Compile the EBNF grammar into BNF
-        self.terminals, self.rules, self.ignore_tokens = self.grammar.compile(self.options.start, terminals_to_keep)
+        self.terminals, self.rules, self.ignore_tokens = self._compile_grammar(terminals_to_keep)
 
         if self.options.edit_terminals:
             for t in self.terminals:
@@ -490,6 +490,13 @@ class Lark(Serialize, Generic[_Return_T]):
 
     if __doc__:
         __doc__ += "\n\n" + LarkOptions.OPTIONS_DOC
+
+    def _compile_grammar(self, terminals_to_keep: Collection[str]) -> Tuple[List[TerminalDef], List[Rule], List[str]]:
+        # Global flags and terminal edits can make distinct literals overlap.
+        # Raw forest users can also observe the helper productions directly.
+        factor = (self.options.edit_terminals is None and not self.options.g_regex_flags
+                  and self.options.ambiguity != 'forest')
+        return self.grammar.compile(self.options.start, terminals_to_keep, factor_optionals=factor)
 
     def _build_lexer(self, dont_ignore: bool=False) -> BasicLexer:
         lexer_conf = self.lexer_conf

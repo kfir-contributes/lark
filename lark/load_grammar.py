@@ -765,7 +765,8 @@ class Grammar(Serialize):
 
     __serialize_fields__ = 'term_defs', 'rule_defs', 'ignore'
 
-    def compile(self, start, terminals_to_keep) -> Tuple[List[TerminalDef], List[Rule], List[str]]:
+    def compile(self, start, terminals_to_keep, *, factor_optionals: bool = True
+                ) -> Tuple[List[TerminalDef], List[Rule], List[str]]:
         # We change the trees in-place (to support huge grammars)
         # So deepcopy allows calling compile more than once.
         term_defs = [(n, (nr_deepcopy_tree(t), p)) for n, (t, p) in self.term_defs]
@@ -820,7 +821,8 @@ class Grammar(Serialize):
             rules.append((name, res, options))
         # Extra reductions can break ties between calls to a rule in an
         # ambiguous grammar. Only factor an independent start production.
-        if len(start) == 1:
+        # Ignored text can compete with a literal even when all fields differ.
+        if factor_optionals and not self.ignore and len(start) == 1:
             for name, body, options in rules:
                 if name in start and (not options or options.priority is None):
                     ebnf_to_bnf._factor_optionals(body, rules, terminals, options)
