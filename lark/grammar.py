@@ -4,6 +4,7 @@ from .utils import Serialize
 
 ###{standalone
 TOKEN_DEFAULT_PRIORITY = 0
+OPTIONAL_TAIL_PREFIX = '__OPTIONAL_'
 
 
 class Symbol(Serialize):

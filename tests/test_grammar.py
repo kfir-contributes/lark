@@ -3,7 +3,7 @@ from __future__ import absolute_import
 import os
 from unittest import TestCase, main
 
-from lark import Lark, Token, Tree, ParseError, UnexpectedInput
+from lark import Lark, Token, Transformer, Tree, ParseError, UnexpectedInput
 from lark.load_grammar import GrammarError, GRAMMAR_ERRORS, find_grammar_errors, list_grammar_imports
 from lark.load_grammar import FromPackageLoader
 from lark.grammar import Symbol
@@ -262,6 +262,59 @@ class TestGrammar(TestCase):
         self.assertRaises((ParseError, UnexpectedInput), l.parse, u'AAABBB')
         self.assertRaises((ParseError, UnexpectedInput), l.parse, u'ABB')
         self.assertRaises((ParseError, UnexpectedInput), l.parse, u'AAAABB')
+
+    def test_many_optional_fields(self):
+        # Issue #190. Nine independent fields used to create 512 alternatives.
+        names = 'abcdefghi'
+        grammar = 'start: ' + ' '.join(s + '?' for s in names)
+        grammar += ''.join('\n%s: "%s"' % (s, s.upper()) for s in names)
+        for parser in ('lalr', 'earley'):
+            with self.subTest(parser=parser):
+                p = Lark(grammar, parser=parser)
+                self.assertLessEqual(len(p.rules), 4 * len(names))
+                for mask in range(1 << len(names)):
+                    word = ''.join(s for i, s in enumerate(names) if mask & (1 << i))
+                    expected = [Tree(s, []) for s in word]
+                    self.assertEqual(p.parse(word.upper()), Tree('start', expected))
+                self.assertRaises(UnexpectedInput, p.parse, 'AA')
+                self.assertRaises(UnexpectedInput, p.parse, 'BA')
+
+    def test_optional_field_placeholders(self):
+        names = 'ABCDEFGHI'
+        grammar = 'start: "[" [A] [B] [C] ":" D? E? F? [G] [H] [I] "]" -> row'
+        grammar += ''.join('\n%s: "%s"' % (s, s.lower()) for s in names)
+        for parser in ('lalr', 'earley', 'cyk'):
+            with self.subTest(parser=parser):
+                p = Lark(grammar, parser=parser, maybe_placeholders=True)
+                self.assertLess(len(p.rules), 50)
+                self.assertEqual(p.parse('[:]'), Tree('row', [None] * 6))
+                self.assertEqual(p.parse('[b:ei]'), Tree('row', [None, 'b', None, 'e', None, None, 'i']))
+                self.assertRaises((ParseError, UnexpectedInput), p.parse, '[bei]')
+
+    def test_optional_field_callbacks(self):
+        grammar = 'start: A? B? C? D? E? F? G? H? I?'
+        grammar += ''.join('\n%s: "%s"' % (s, s.lower()) for s in 'ABCDEFGHI')
+
+        class Events(Transformer):
+            def __default__(self, name, children, meta):
+                return name, tuple(children)
+
+        p = Lark(grammar, parser='lalr', transformer=Events())
+        self.assertEqual(p.parse('bi'), ('start', ('b', 'i')))
+        for parser in ('lalr', 'earley'):
+            p = Lark(grammar, parser=parser, propagate_positions=lambda x: isinstance(x, Token))
+            tree = p.parse('bi')
+            self.assertEqual((tree.meta.start_pos, tree.meta.end_pos), (0, 2))
+
+    def test_optional_fields_shared_prefix(self):
+        # A helper reduction must not steal a token from the higher-priority rule.
+        grammar = """
+            start: fields | other
+            fields.2: "a"? "b"? "c"? "d"? "e"? "f"? "g"? "h"? "i"?
+            other.1: "i"
+        """
+        p = Lark(grammar, parser='lalr')
+        self.assertEqual(p.parse('i'), Tree('start', [Tree('fields', [])]))
 
     def test_ranged_repeat_large(self):
         g = u"""!start: "A"~60

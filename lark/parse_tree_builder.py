@@ -4,6 +4,7 @@ from typing import List
 
 from .exceptions import GrammarError, ConfigurationError
 from .lexer import Token
+from .grammar import OPTIONAL_TAIL_PREFIX
 from .tree import Tree
 from .visitors import Transformer_InPlace
 from .visitors import _vargs_meta, _vargs_meta_inline
@@ -23,6 +24,11 @@ class ExpandSingleChild:
         else:
             return self.node_builder(children)
 
+
+
+class _OptionalTail(Tree):
+    """Internal tree whose children have already passed the position filter."""
+    __slots__ = ()
 
 
 class PropagatePositions:
@@ -70,8 +76,9 @@ class PropagatePositions:
 
     def _pp_get_meta(self, children):
         for c in children:
-            if self.node_filter is not None and not self.node_filter(c):
-                continue
+            if self.node_filter is not None and not isinstance(c, _OptionalTail):
+                if not self.node_filter(c):
+                    continue
             if isinstance(c, Tree):
                 if not c.meta.empty:
                     return c.meta
@@ -367,16 +374,21 @@ class ParseTreeBuilder:
 
         for rule, wrapper_chain in self.rule_builders:
 
-            user_callback_name = rule.alias or rule.options.template_source or rule.origin.name
-            try:
-                f = getattr(transformer, user_callback_name)
-                wrapper = getattr(f, 'visit_wrapper', None)
-                if wrapper is not None:
-                    f = apply_visit_wrapper(f, user_callback_name, wrapper)
-                elif isinstance(transformer, Transformer_InPlace):
-                    f = inplace_transformer(f)
-            except AttributeError:
-                f = partial(default_callback, user_callback_name)
+            if rule.origin.name.startswith(OPTIONAL_TAIL_PREFIX):
+                # This node is part of the calling production. A transformer
+                # should only see the original fields and the final rule.
+                f = partial(_OptionalTail, rule.origin.name)
+            else:
+                user_callback_name = rule.alias or rule.options.template_source or rule.origin.name
+                try:
+                    f = getattr(transformer, user_callback_name)
+                    wrapper = getattr(f, 'visit_wrapper', None)
+                    if wrapper is not None:
+                        f = apply_visit_wrapper(f, user_callback_name, wrapper)
+                    elif isinstance(transformer, Transformer_InPlace):
+                        f = inplace_transformer(f)
+                except AttributeError:
+                    f = partial(default_callback, user_callback_name)
 
             for w in wrapper_chain:
                 f = w(f)

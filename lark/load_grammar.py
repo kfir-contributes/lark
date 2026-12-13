@@ -5,6 +5,7 @@ import hashlib
 import os.path
 import sys
 from collections import namedtuple
+from itertools import repeat
 from copy import copy, deepcopy
 import pkgutil
 from ast import literal_eval
@@ -17,7 +18,8 @@ from .lexer import Token, TerminalDef, PatternStr, PatternRE, Pattern
 from .parse_tree_builder import ParseTreeBuilder
 from .parser_frontends import ParsingFrontend
 from .common import LexerConf, ParserConf
-from .grammar import RuleOptions, Rule, Terminal, NonTerminal, Symbol, TOKEN_DEFAULT_PRIORITY
+from .grammar import (RuleOptions, Rule, Terminal, NonTerminal, Symbol,
+                      TOKEN_DEFAULT_PRIORITY, OPTIONAL_TAIL_PREFIX)
 from .utils import classify, dedup_list
 from .exceptions import GrammarError, UnexpectedCharacters, UnexpectedToken, ParseError, UnexpectedInput
 
@@ -192,6 +194,7 @@ SMALL_FACTOR_THRESHOLD = 5
 # while not being to overaggressive and unnecessarily creating rules that might create shift/reduce conflicts.
 # (See PR #949)
 REPEAT_BREAK_THRESHOLD = 50
+OPTIONAL_BREAK_THRESHOLD = 9  # Keep up to 256 combinations inline.
 
 
 class FindRuleSize(Transformer):
@@ -242,6 +245,79 @@ class EBNF_to_BNF(Transformer_InPlace):
         self.new_rules.append((name, expansions, self.rule_options))
         self.rules_cache[key] = t
         return t
+
+    @staticmethod
+    def _single_symbol(node) -> Optional[Symbol]:
+        while isinstance(node, Tree) and node.data in ('expansion', 'expansions') and len(node.children) == 1:
+            node = node.children[0]
+        return node if isinstance(node, Symbol) else None
+
+    def _factor_optionals(self, tree: Tree, rules, terminals: List[TerminalDef],
+                          options: Optional[RuleOptions]) -> None:
+        """Share nonempty suffixes of independent, ordered fields."""
+        if len(tree.children) != 1:
+            return
+        seq = tree.children[0]
+        if seq.data == 'alias':
+            seq = seq.children[0]
+        if seq.data != 'expansion' or len(seq.children) < OPTIONAL_BREAK_THRESHOLD:
+            return
+
+        definitions = {name: body for name, body, _ in rules}
+        literals = {t.name: t.pattern.value for t in terminals
+                    if isinstance(t.pattern, PatternStr) and not t.pattern.flags}
+        fields: List[Tuple[Symbol, Optional[int]]] = []
+        words: List[str] = []
+        # None marks a required field. Optional fields leave either zero
+        # slots (a?) or the bracketed field's placeholder count ([a]).
+        for part in seq.children:
+            absent = None
+            if isinstance(part, Tree) and part.data == 'expansions' and len(part.children) == 2:
+                part, empty = part.children
+                if not isinstance(empty, Tree) or empty.data != 'expansion':
+                    return
+                if any(x is not _EMPTY for x in empty.children):
+                    return
+                absent = len(empty.children)
+            field = self._single_symbol(part)
+            if field is None:
+                return
+            token = self._single_symbol(definitions.get(field.name)) if isinstance(field, NonTerminal) else field
+            if not isinstance(token, Terminal) or token.name not in literals:
+                return
+            words.append(literals[token.name])
+            fields.append((field, absent))
+
+        # No two fields should compete for the same input, even through
+        # different named rules. Adjacent sorted literals suffice to check this.
+        if sum(missing is not None for _, missing in fields) < OPTIONAL_BREAK_THRESHOLD:
+            return
+        words.sort()
+        if any(right.startswith(left) for left, right in zip(words, words[1:])):
+            return
+
+        keep = RuleOptions(keep_all_tokens=True) if options and options.keep_all_tokens else None
+        tail, missing = fields.pop()
+        while fields:
+            head, absent = fields.pop()
+            # For H? T? the nonempty cases are H T, H and T. Carry
+            # the all-absent choice (including [] placeholders) separately
+            # so the helper never needs an empty production.
+            branches = ST('expansions', [ST('expansion', [head, tail])])
+            if missing is not None:
+                branches.children.append(ST('expansion', [head, *repeat(_EMPTY, missing)]))
+            if absent is not None:
+                branches.children.append(ST('expansion', [*repeat(_EMPTY, absent), tail]))
+            missing = absent + missing if absent is not None and missing is not None else None
+            if fields:
+                name = OPTIONAL_TAIL_PREFIX + str(self.i)
+                self.i += 1
+                self.new_rules.append((name, branches, keep))
+                tail = NonTerminal(name)
+            else:
+                if missing is not None:
+                    branches.children.append(ST('expansion', [_EMPTY] * missing))
+                seq.set('expansions', branches.children)
 
     def _add_recurse_rule(self, type_: str, expr: Tree):
         try:
@@ -742,6 +818,13 @@ class Grammar(Serialize):
             tree = transformer.transform(rule_tree)
             res: Tree = ebnf_to_bnf.transform(tree)
             rules.append((name, res, options))
+        # Extra reductions can break ties between calls to a rule in an
+        # ambiguous grammar. Only factor an independent start production.
+        if len(start) == 1:
+            for name, body, options in rules:
+                if name in start and (not options or options.priority is None):
+                    ebnf_to_bnf._factor_optionals(body, rules, terminals, options)
+                    break
         rules += ebnf_to_bnf.new_rules
 
         assert len(rules) == len({name for name, _t, _o in rules}), "Whoops, name collision"
