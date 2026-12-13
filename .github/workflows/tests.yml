@@ -1,4 +1,4 @@
-name: Separate Earley repetition and token filtering changes
+name: Check Earley repetition counts across the compact range threshold
 on:
   push:
     branches: [ci/check-repetition-parses]
@@ -19,14 +19,16 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
-      - name: Verify the isolated patch and prepare four exact snapshots
+      - name: Verify the isolated patch and prepare five exact snapshots
         run: |
           set -eo pipefail
           base=70bc2f773a047b2212e5af45771e9852b07e73f3
           patch=$(git rev-parse HEAD^2)
-          test "$(git rev-parse "$patch^")" = "$base"
-          test "$(git rev-parse "$patch^{tree}")" = "d3194dd561568c930780245529821b204297256a"
-          git diff --exit-code HEAD^2 HEAD -- . ':!.github/check_scope.py' ':!.github/check_repetitions.py' ':!.github/check_forests.py' ':!.github/check_nested.py' ':!.github/workflows/tests.yml'
+          previous=28a4de40ce59fba084644d07a1566fd6d62d29ad
+          test "$(git rev-parse "$patch^")" = "$previous"
+          test "$(git rev-parse "$previous^")" = "$base"
+          test "$(git rev-parse "$patch^{tree}")" = "72db2c2d76272312b70297cb7a1cfc44d36b3584"
+          git diff --exit-code HEAD^2 HEAD -- . ':!.github/check_scope.py' ':!.github/check_ranges.py' ':!.github/check_repetitions.py' ':!.github/check_forests.py' ':!.github/check_nested.py' ':!.github/workflows/tests.yml'
           git diff --exit-code "$base" "$patch" -- .github
           # Apply the separate proposal in lark-parser/lark#1678 locally only.
           filters=9ca7e7b88702e48fd45c3f94087789f58462f2ed
@@ -35,30 +37,33 @@ jobs:
           filtering=$(git merge-tree --write-tree "$base" "$filters")
           together=$(git merge-tree --write-tree "$patch" "$filters")
           test "$filtering" = "df03abe7928cb86bc3dc7ed83b223c4cb30f2e6c"
-          test "$together" = "08b36db258049f95de3ad69bd376ab0a25d386de"
+          test "$together" = "c65cf3eb347a155126d7459d9a73036852720a40"
           echo "Master $base, repetition $patch, separate PR 1678 $filters"
           echo "Filtering on master $filtering, both on master $together"
-          mkdir "$RUNNER_TEMP"/{upstream,filtering,repetition,together}
+          mkdir "$RUNNER_TEMP"/{upstream,filtering,previous,repetition,together}
           git archive "$base" lark | tar -x -C "$RUNNER_TEMP/upstream"
           git archive "$filtering" lark | tar -x -C "$RUNNER_TEMP/filtering"
+          git archive "$previous" lark | tar -x -C "$RUNNER_TEMP/previous"
           git archive "$patch" lark | tar -x -C "$RUNNER_TEMP/repetition"
           git archive "$together" lark tests examples pyproject.toml tox.ini | tar -x -C "$RUNNER_TEMP/together"
           test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
           mkdir -p "$RUNNER_TEMP/together/tests/test_nearley/nearley"
           git -C tests/test_nearley/nearley archive HEAD | tar -x -C "$RUNNER_TEMP/together/tests/test_nearley/nearley"
-      - name: Reproduce the same 42 failures with and without the token proposal
+      - name: Require 57 failures on both baselines and 12 on the preceding repetition patch
         run: |
           python -m pip install -r test-requirements.txt
           cd "$RUNNER_TEMP"
-          for version in upstream filtering; do
+          for version in upstream filtering previous; do
+            failures=57
+            if [[ "$version" == previous ]]; then failures=12; fi
             echo "New tests against $version"
             if PYTHONPATH="$RUNNER_TEMP/$version:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_ -k test_nested_repetition > "$version.log" 2>&1; then
               echo "Unexpected pass on $version"
               exit 1
             fi
-            grep -m 1 -A 7 '^FAIL: test_repeated_optional ' "$version.log"
+            grep -m 1 -A 7 '^FAIL: test_nested_repetition ' "$version.log"
             grep '^Ran 22 tests' "$version.log"
-            grep -Fx 'FAILED (failures=42)' "$version.log"
+            grep -Fx "FAILED (failures=$failures)" "$version.log"
           done
       - name: Verify the 22 focused tests on the isolated fix and 52 on both changes
         run: |
@@ -69,18 +74,24 @@ jobs:
         run: |
           set -eo pipefail
           cd "$RUNNER_TEMP"
-          for version in upstream filtering repetition together; do
+          for version in upstream filtering previous repetition together; do
             python -IB "$GITHUB_WORKSPACE/.github/check_scope.py" "$version" "$version" | tee "$version.out"
+            grep '^Range token outcomes: ' "$version.out" > "$version.ranges"
+            if [[ "$version" == previous ]]; then continue; fi
             grep '^Token outcomes: ' "$version.out" > "$version.tokens"
             grep '^LALR rules and outcomes: ' "$version.out" > "$version.lalr"
             diff -u upstream.lalr "$version.lalr"
           done
+          diff -u upstream.ranges previous.ranges
+          diff -u upstream.ranges repetition.ranges
+          diff -u filtering.ranges together.ranges
           diff -u upstream.tokens repetition.tokens
           diff -u filtering.tokens together.tokens
           if cmp -s upstream.tokens filtering.tokens; then
             echo "The separate filtering change had no effect"
             exit 1
           fi
+          echo "All 336 bounded-range token outcomes match within each pair and on the previous patch."
           echo "All 3,492 token outcomes match within each pair. All 48,400 LALR outcomes match across the four runs."
       - name: Check Nearley and the full project suite on the isolated fix
         run: |

@@ -546,6 +546,11 @@ def _make_full_earley_test(LEXER):
             for expr, text, count in [
                 ('((A?)*)*', '', 1),
                 ('((A?)*)*', 'aaa', 4),
+                # At 50 the range becomes a chain of generated rules.
+                ('(A~0..49)*', 'aaa', 4),
+                ('(A~0..50)*', 'aaa', 4),
+                ('(A~0..50)*', '', 1),
+                ('(A~0..50)+', 'aaa', 4),
                 ('((A?)+ (B?)+)+', 'ab', 2),
                 ('((A?)+ (B?)+)+', 'ba', 1),
                 # Two As can share one group in 6 ways, or use two in 3 * 3 ways.
@@ -569,6 +574,11 @@ def _make_full_earley_test(LEXER):
                     left, right = parser.parse('ab-ab').children
                     self.assertEqual(left.children, ['a'])
                     self.assertEqual(right.children, ['b'])
+
+            # A nonempty step for 0..50 must not capture the other range's literals.
+            grammar = 'start: (A~0..50)* "-" "a"~1..50\nA: "a"'
+            parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+            self.assertEqual(parser.parse('a-aa'), Tree('start', ['a']))
 
         def test_repeated_empty_alternative(self):
             # Both inlined rules produce the same tree, but are distinct parses.

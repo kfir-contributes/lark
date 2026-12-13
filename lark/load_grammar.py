@@ -281,7 +281,11 @@ class EBNF_to_BNF(Transformer_InPlace):
         except KeyError:
             new_name = self._name_rule('repeat_a%d_b%d' % (a, b))
             tree = ST('expansions', [ST('expansion', [target] * a + [atom] * b)])
-            return self._add_rule(key, new_name, tree)
+            symbol = self._add_rule(key, new_name, tree)
+            if self.for_earley and a == b == 0:
+                # The prefix of a factored 0..mx range is an empty rule.
+                self._optional_repeats[symbol] = None
+            return symbol
 
     def _add_repeat_opt_rule(self, a, b, target, target_opt, atom):
         """Creates a rule that matches atom 0 to (a*n+b)-1 times.
@@ -318,7 +322,18 @@ class EBNF_to_BNF(Transformer_InPlace):
             ] + [
                 ST('expansion', [target]*a + [atom]*i) for i in range(b)
             ])
-            return self._add_rule(key, new_name, tree)
+            symbol = self._add_rule(key, new_name, tree)
+            if self.for_earley:
+                # Only the first alternative can use zero copies. Keep its
+                # positive part and all alternatives that include a full block.
+                positive = tree.children[1:]
+                smaller = self._optional_repeats.get(target_opt)
+                if smaller is not None:
+                    positive.insert(0, ST('expansion', [smaller]))
+                self._optional_repeats[symbol] = self._add_rule(
+                    (symbol, 'positive'), self._name_rule('positive'), ST('expansions', positive)
+                )
+            return symbol
 
     def _generate_repeats(self, rule: Tree, mn: int, mx: int):
         """Generates a rule tree that repeats ``rule`` exactly between ``mn`` to ``mx`` times.
