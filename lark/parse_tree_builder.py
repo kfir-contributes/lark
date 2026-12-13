@@ -374,21 +374,20 @@ class ParseTreeBuilder:
 
         for rule, wrapper_chain in self.rule_builders:
 
-            if rule.origin.name.startswith(OPTIONAL_TAIL_PREFIX):
-                # This node is part of the calling production. A transformer
-                # should only see the original fields and the final rule.
-                f = partial(_OptionalTail, rule.origin.name)
-            else:
-                user_callback_name = rule.alias or rule.options.template_source or rule.origin.name
-                try:
+            user_callback_name = rule.alias or rule.options.template_source or rule.origin.name
+            try:
+                if rule.origin.name.startswith(OPTIONAL_TAIL_PREFIX):
+                    # Only the original production calls the user's transformer.
+                    f = partial(_OptionalTail, user_callback_name)
+                else:
                     f = getattr(transformer, user_callback_name)
                     wrapper = getattr(f, 'visit_wrapper', None)
                     if wrapper is not None:
                         f = apply_visit_wrapper(f, user_callback_name, wrapper)
                     elif isinstance(transformer, Transformer_InPlace):
                         f = inplace_transformer(f)
-                except AttributeError:
-                    f = partial(default_callback, user_callback_name)
+            except AttributeError:
+                f = partial(default_callback, user_callback_name)
 
             for w in wrapper_chain:
                 f = w(f)

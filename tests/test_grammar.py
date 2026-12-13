@@ -306,6 +306,14 @@ class TestGrammar(TestCase):
             tree = p.parse('bi')
             self.assertEqual((tree.meta.start_pos, tree.meta.end_pos), (0, 2))
 
+    def test_repeated_optional_field(self):
+        # Either 'a' can match a single letter. Inlining folds the identical
+        # alternatives, so introducing a new helper here would add ambiguity.
+        grammar = '!start: "a"? "b"? "c"? "d"? "e"? "f"? "g"? "h"? "a"?'
+        p = Lark(grammar, parser='earley', ambiguity='explicit')
+        self.assertEqual(p.parse('a'), Tree('start', ['a']))
+        self.assertEqual(p.parse('aba'), Tree('start', ['a', 'b', 'a']))
+
     def test_optional_fields_shared_prefix(self):
         # A helper reduction must not steal a token from the higher-priority rule.
         grammar = """
