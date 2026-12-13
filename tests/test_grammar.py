@@ -291,6 +291,22 @@ class TestGrammar(TestCase):
                 self.assertEqual(p.parse('[b:ei]'), Tree('row', [None, 'b', None, 'e', None, None, 'i']))
                 self.assertRaises((ParseError, UnexpectedInput), p.parse, '[bei]')
 
+    def test_optional_group_masks(self):
+        names = 'ABCDEFGHIJKL'
+        grammar = 'start: ' + ' '.join('[%s]' % s for s in names)
+        grammar += ''.join('\n%s: "%s"' % (s, s.lower()) for s in names)
+        n = len(names)
+        # One slot per field per level, two per join, and n for empty input.
+        limit = n * (n - 1).bit_length() + 2 * (n - 1) + n
+        for parser in ('lalr', 'earley'):
+            with self.subTest(parser=parser):
+                p = Lark(grammar, parser=parser, maybe_placeholders=True)
+                self.assertLessEqual(sum(len(r.options.empty_indices) for r in p.rules), limit)
+                for i, token in enumerate(names.lower()):
+                    expected = [None] * n
+                    expected[i] = token
+                    self.assertEqual(p.parse(token).children, expected)
+
     def test_optional_field_callbacks(self):
         grammar = 'start: A? B? C? D? E? F? G? H? I?'
         grammar += ''.join('\n%s: "%s"' % (s, s.lower()) for s in 'ABCDEFGHI')

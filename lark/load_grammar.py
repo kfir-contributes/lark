@@ -389,7 +389,7 @@ class EBNF_to_BNF(Transformer_InPlace):
 
     def _factor_optionals(self, tree: Tree, rules, terminals: List[TerminalDef],
                           options: Optional[RuleOptions]) -> None:
-        """Share nonempty suffixes of independent, ordered fields."""
+        """Group independent, ordered fields in a balanced tree."""
         if len(tree.children) != 1:
             return
         seq = tree.children[0]
@@ -432,27 +432,36 @@ class EBNF_to_BNF(Transformer_InPlace):
             return
 
         keep = RuleOptions(keep_all_tokens=True) if options and options.keep_all_tokens else None
-        tail, missing = fields.pop()
-        while fields:
-            head, absent = fields.pop()
-            # For H? T? the nonempty cases are H T, H and T. Carry
-            # the all-absent choice (including [] placeholders) separately
-            # so the helper never needs an empty production.
-            branches = ST('expansions', [ST('expansion', [head, tail])])
-            if missing is not None:
-                branches.children.append(ST('expansion', [head, *repeat(_EMPTY, missing)]))
-            if absent is not None:
-                branches.children.append(ST('expansion', [*repeat(_EMPTY, absent), tail]))
-            missing = absent + missing if absent is not None and missing is not None else None
-            if fields:
-                name = OPTIONAL_TAIL_PREFIX + str(self.i)
-                self.i += 1
-                self.new_rules.append((name, branches, keep))
-                tail = NonTerminal(name)
-            else:
-                if missing is not None:
-                    branches.children.append(ST('expansion', [_EMPTY] * missing))
-                seq.set('expansions', branches.children)
+        branches, slots = self._optional_group(fields, 0, len(fields), keep)
+        if slots is not None:
+            branches.children.append(ST('expansion', [_EMPTY] * slots))
+        seq.set('expansions', branches.children)
+
+    def _optional_group(self, fields: List[Tuple[Symbol, Optional[int]]], lo: int, hi: int,
+                        keep: Optional[RuleOptions]) -> Tuple[Tree, Optional[int]]:
+        # Halving bounds the reductions for a single late field and avoids
+        # storing a placeholder mask for every suffix of a bracketed record.
+        def child(begin: int, end: int) -> Tuple[Symbol, Optional[int]]:
+            if end == begin + 1:
+                return fields[begin]
+            group, slots = self._optional_group(fields, begin, end, keep)
+            name = OPTIONAL_TAIL_PREFIX + str(self.i)
+            self.i += 1
+            self.new_rules.append((name, group, keep))
+            return NonTerminal(name), slots
+
+        # For optional groups L and R the nonempty cases are L R, L and R.
+        # Only the outermost rule can match the empty record.
+        mid = (lo + hi) // 2
+        left, lslots = child(lo, mid)
+        right, rslots = child(mid, hi)
+        branches = ST('expansions', [ST('expansion', [left, right])])
+        if rslots is not None:
+            branches.children.append(ST('expansion', [left, *repeat(_EMPTY, rslots)]))
+        if lslots is not None:
+            branches.children.append(ST('expansion', [*repeat(_EMPTY, lslots), right]))
+        slots = None if lslots is None or rslots is None else lslots + rslots
+        return branches, slots
 
 
 class SimplifyRule_Visitor(Visitor):
