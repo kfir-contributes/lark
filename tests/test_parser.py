@@ -28,7 +28,7 @@ from lark.lark import Lark
 from lark.utils import TextSlice
 from lark.exceptions import GrammarError, ParseError, UnexpectedToken, UnexpectedInput, UnexpectedCharacters, ConfigurationError
 from lark.tree import Tree
-from lark.visitors import Transformer, Transformer_InPlace, v_args, Transformer_InPlaceRecursive
+from lark.visitors import Transformer, Transformer_InPlace, v_args, Transformer_InPlaceRecursive, CollapseAmbiguities
 from lark.lexer import Lexer, BasicLexer
 from lark.indenter import Indenter
 
@@ -539,6 +539,24 @@ def _make_full_earley_test(LEXER):
                         parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
                         for text in ('', 'a', 'aa'):
                             self.assertEqual(parser.parse(text), Tree('start', [child] * len(text)))
+
+        def test_nested_repetition(self):
+            # A group that consumes nothing adds no choice. Three As have
+            # four nonempty partitions: aaa, a|aa, aa|a and a|a|a.
+            for expr, text, count in [
+                ('((A?)*)*', '', 1),
+                ('((A?)*)*', 'aaa', 4),
+                ('((A?)+ (B?)+)+', 'ab', 2),
+                ('((A?)+ (B?)+)+', 'ba', 1),
+                # Two As can share one group in 6 ways, or use two in 3 * 3 ways.
+                ('((A?)+ (A?)+ (A?)+)+', 'aa', 15),
+                ('(("a"~0)*)+', '', 1),
+            ]:
+                with self.subTest(expr=expr, text=text):
+                    grammar = 'start: %s\nA: "a"\nB: "b"' % expr
+                    parser = Lark(grammar, parser='earley', lexer=LEXER, ambiguity='explicit')
+                    trees = CollapseAmbiguities().transform(parser.parse(text))
+                    self.assertEqual([''.join(t.children) for t in trees], [text] * count)
 
         def test_repetition_token_filtering(self):
             # A named terminal and the corresponding literal have the same

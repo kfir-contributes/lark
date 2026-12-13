@@ -19,15 +19,17 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.10"
-      - name: Pin four versions including the token visibility counterexample
+      - name: Pin five versions including the earlier nested and token counterexamples
         run: |
           test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~6)" = "70bc2f773a047b2212e5af45771e9852b07e73f3"
           test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507~4)" = "528cb38769dc6283b5275d038e03b283250ac12a"
           test "$(git rev-parse f52c0fc43a1ff39622210acc8ecab521a435d507^)" = "14b126b71099959fdf9abbb1853bb470d97d5979"
-          git diff --exit-code f52c0fc43a1ff39622210acc8ecab521a435d507 HEAD -- . ':!.github/check_repetitions.py' ':!.github/check_forests.py' ':!.github/workflows/tests.yml'
-          git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 f52c0fc43a1ff39622210acc8ecab521a435d507 -- .github/workflows
+          test "$(git rev-parse HEAD^2^)" = "f52c0fc43a1ff39622210acc8ecab521a435d507"
+          git diff --exit-code HEAD^2 HEAD -- . ':!.github/check_nested.py' ':!.github/check_repetitions.py' ':!.github/check_forests.py' ':!.github/workflows/tests.yml'
+          git diff --exit-code 70bc2f773a047b2212e5af45771e9852b07e73f3 HEAD^2 -- .github/workflows
           test "$(git -C tests/test_nearley/nearley rev-parse HEAD)" = "$(git rev-parse HEAD:tests/test_nearley/nearley)"
-          mkdir "$RUNNER_TEMP/before" "$RUNNER_TEMP/first" "$RUNNER_TEMP/filters"
+          mkdir "$RUNNER_TEMP/before" "$RUNNER_TEMP/first" "$RUNNER_TEMP/filters" "$RUNNER_TEMP/direct"
+          git archive f52c0fc43a1ff39622210acc8ecab521a435d507 lark | tar -x -C "$RUNNER_TEMP/direct"
           git archive 70bc2f773a047b2212e5af45771e9852b07e73f3 lark | tar -x -C "$RUNNER_TEMP/before"
           git archive 528cb38769dc6283b5275d038e03b283250ac12a lark | tar -x -C "$RUNNER_TEMP/first"
           git archive 14b126b71099959fdf9abbb1853bb470d97d5979 lark | tar -x -C "$RUNNER_TEMP/filters"
@@ -60,8 +62,18 @@ jobs:
           grep -m 1 -A 8 '^FAIL: test_repetition_token_filtering ' filters.log
           grep '^Ran 3 tests' filters.log
           grep -Fx 'FAILED (failures=18)' filters.log
-      - name: Confirm all 19 selected tests pass
-        run: python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases -k test_repetition_token_filtering
+      - name: Reproduce 15 nested failures across the three lexers
+        run: |
+          cd "$RUNNER_TEMP"
+          if PYTHONPATH="$RUNNER_TEMP/direct:$GITHUB_WORKSPACE" python -m unittest tests.test_parser -k test_nested_repetition > direct.log 2>&1; then
+            echo "Unexpected pass with direct repetitions only"
+            exit 1
+          fi
+          grep -m 1 -A 8 '^FAIL: test_nested_repetition ' direct.log
+          grep '^Ran 3 tests' direct.log
+          grep -Fx 'FAILED (failures=15)' direct.log
+      - name: Confirm all 22 selected tests pass
+        run: python -m unittest tests.test_parser -k test_repeated_ -k test_repetition_keeps_distinct_aliases -k test_repetition_token_filtering -k test_nested_repetition
       - name: Check token visibility, counts, suffixes, positions and reconstruction
         run: |
           set -o pipefail
@@ -74,6 +86,10 @@ jobs:
         run: |
           python -IB .github/check_forests.py "$RUNNER_TEMP/before" --baseline
           python -IB .github/check_forests.py .
+      - name: Count nested derivations and check prefix sharing, tokens and aliases
+        run: |
+          python -IB .github/check_nested.py "$RUNNER_TEMP/direct" --baseline
+          python -IB .github/check_nested.py .
       - name: Confirm the Nearley suite runs on Python 3.10
         run: python -m unittest -v tests.test_nearley.test_nearley
       - name: Run the complete project suite
